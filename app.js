@@ -1,0 +1,1121 @@
+// =====================================================================
+// DayClose — staff day entry, manager match, settings (Phase 1)
+// One app for phone and desktop. Updates itself: the phone always loads
+// the latest version from the website, so nothing needs reinstalling.
+// =====================================================================
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
+import { CONFIG } from './config.js';
+
+const APP_VERSION = '1.0.0';
+const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
+});
+
+// ---------------------------------------------------------------- helpers
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => { const n = Number(String(v ?? '').replace(/,/g, '')); return Number.isFinite(n) ? n : 0; };
+const inr = (n) => (Number(n) < 0 ? '−₹' : '₹') + Math.abs(Number(n || 0)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const todayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: CONFIG.TIMEZONE });
+const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const fmtDate = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const timeOf = (ts) => new Date(ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now() + Math.random().toString(16).slice(2));
+const toEmail = (id) => { id = String(id || '').trim().toLowerCase(); return id.includes('@') ? id : `${id}@${CONFIG.LOGIN_DOMAIN}`; };
+const isAdmin = () => ['owner', 'manager'].includes(S.profile?.role);
+const isNetErr = (e) => !navigator.onLine || /fetch|network|load failed/i.test(e?.message || String(e));
+
+function toast(msg, ms = 2600) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function fail(e) { console.error(e); toast(isNetErr(e) ? 'No internet · इंटरनेट नहीं है' : (e?.message || 'Something went wrong')); }
+
+const ICON = {
+  back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+  next: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>',
+  plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  mic: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  send: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>',
+  home: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>',
+  list: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  wallet: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M16 13h2M2 10h20M6 6V4h12v2"/></svg>',
+  gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  bell: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg>',
+};
+
+// ---------------------------------------------------------------- state
+const S = {
+  user: null, profile: null,
+  outlets: [], cats: [], items: [], parties: [], settings: { comp_in_petpooja: false }, people: [],
+  route: { name: 'boot' }, stack: [],
+  sheet: null, draft: '', recording: false, dirty: false,
+};
+const outletById = (id) => S.outlets.find((o) => o.id === id);
+const catById = (id) => S.cats.find((c) => c.id === id);
+
+// ---------------------------------------------------------------- navigation
+function go(name, params = {}, replace = false) {
+  const r = { name, ...params };
+  if (replace || !S.stack.length) { S.stack = [r]; history.replaceState({ r: 1 }, ''); }
+  else { S.stack.push(r); history.pushState({ r: S.stack.length }, ''); }
+  S.route = r; render();
+}
+let ignorePop = false;
+window.addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  if (S.sheet) { closeSheet(true); return; }
+  if (S.stack.length > 1) { S.stack.pop(); S.route = S.stack[S.stack.length - 1]; render(); }
+});
+
+let renderSeq = 0;
+async function render() {
+  const seq = ++renderSeq;
+  const r = S.route;
+  const view = VIEWS[r.name];
+  if (!view) return;
+  try {
+    const html = await view(r);
+    if (seq !== renderSeq) return;
+    const keepScroll = $('.body')?.scrollTop;
+    $('#app').innerHTML = html;
+    if (r.name === 'chat') { const c = $('.chat'); if (c) c.scrollTop = c.scrollHeight; const i = $('#freetext'); if (i) i.value = S.draft; }
+    else if (keepScroll && $('.body') && r._same) $('.body').scrollTop = keepScroll;
+  } catch (e) { fail(e); }
+}
+function refresh() { S.route._same = true; if (S.sheet) { S.dirty = true; return; } render(); }
+
+// ---------------------------------------------------------------- sheets
+function openSheet(sheet) {
+  const wasOpen = !!S.sheet;
+  S.sheet = sheet; renderSheet();
+  if (!wasOpen) history.pushState({ sheet: 1 }, '');
+  setTimeout(() => { const f = $('#sheet-root [autofocus]'); if (f) f.focus(); }, 60);
+}
+function renderSheet() {
+  const root = $('#sheet-root');
+  if (!S.sheet) { root.innerHTML = ''; return; }
+  root.innerHTML = `<div class="sheet-bg" data-act="sheetBg"><div class="sheet" role="dialog" aria-modal="true">${SHEETS[S.sheet.type](S.sheet)}</div></div>`;
+}
+function closeSheet(fromPop = false) {
+  if (!S.sheet) return;
+  S.sheet = null; renderSheet();
+  if (!fromPop) { ignorePop = true; history.back(); }
+  if (S.dirty) { S.dirty = false; render(); }
+}
+
+// ---------------------------------------------------------------- data
+async function loadRef() {
+  const [o, c, q, p, s] = await Promise.all([
+    sb.from('outlets').select('*').eq('active', true).order('sort'),
+    sb.from('categories').select('*').order('sort'),
+    sb.from('quick_items').select('*').order('sort'),
+    sb.from('parties').select('*').order('name'),
+    sb.from('settings').select('*').eq('id', 1).maybeSingle(),
+  ]);
+  for (const x of [o, c, q, p, s]) if (x.error) throw x.error;
+  S.outlets = o.data; S.cats = c.data; S.items = q.data; S.parties = p.data; S.settings = s.data || S.settings;
+}
+
+// Offline-safe entry saving
+const OB_KEY = 'dayclose-outbox';
+const obGet = () => { try { return JSON.parse(localStorage.getItem(OB_KEY) || '[]'); } catch { return []; } };
+const obSet = (a) => { try { localStorage.setItem(OB_KEY, JSON.stringify(a)); } catch {} };
+async function saveEntry(row) {
+  row.client_id = row.client_id || uid();
+  let error;
+  try { ({ error } = await sb.from('entries').insert(row)); } catch (e) { error = e; }
+  if (!error || error.code === '23505') return true;
+  if (isNetErr(error)) {
+    obSet([...obGet(), { ...row, created_at: new Date().toISOString() }]);
+    toast('Saved on phone · इंटरनेट आने पर भेज देंगे');
+    return true;
+  }
+  throw error;
+}
+async function flushOutbox() {
+  const box = obGet(); if (!box.length || !navigator.onLine) return;
+  const left = [];
+  for (const row of box) {
+    const { created_at, ...r } = row;
+    const { error } = await sb.from('entries').insert(r);
+    if (error && error.code !== '23505') { if (isNetErr(error)) left.push(row); else console.warn('Dropped', row, error); }
+  }
+  obSet(left);
+  if (left.length < box.length) { toast('Pending entries sent ✓'); refresh(); }
+}
+window.addEventListener('online', flushOutbox);
+
+// Live updates + alerts
+let chan = null, rtTimer = null;
+function subscribe() {
+  if (chan) sb.removeChannel(chan);
+  const f = S.profile.role === 'staff' ? { filter: `outlet_id=eq.${S.profile.outlet_id}` } : {};
+  chan = sb.channel('dayclose-live')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', ...f }, (p) => {
+      if (p.new.from_user !== S.user.id) notify(p.new.body, outletById(p.new.outlet_id)?.name);
+      queueRefresh();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'days', ...f }, queueRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'entries', ...f }, queueRefresh)
+    .subscribe();
+}
+function queueRefresh() { clearTimeout(rtTimer); rtTimer = setTimeout(() => { if (['chat', 'match', 'home'].includes(S.route.name)) refresh(); }, 400); }
+async function notify(body, outletName) {
+  toast((outletName ? outletName + ': ' : '') + body, 4000);
+  try { navigator.vibrate?.([120, 60, 120]); } catch {}
+  try {
+    if (Notification?.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      const title = 'DayClose' + (outletName ? ' · ' + outletName : '');
+      if (reg) reg.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'dayclose' });
+      else new Notification(title, { body });
+    }
+  } catch {}
+}
+
+// ---------------------------------------------------------------- text / voice understanding
+const HI_DIGITS = '०१२३४५६७८९';
+function parseText(t) {
+  t = String(t || '').replace(/[०-९]/g, (c) => HI_DIGITS.indexOf(c));
+  const m = t.match(/(\d[\d,]*(?:\.\d+)?)/);
+  const amount = m ? num(m[1]) : 0;
+  let name = m ? t.replace(m[0], ' ') : t;
+  name = name.replace(/₹|rs\.?|rupees?|rupaye|रुपये|रुपए|रुपया/gi, ' ').replace(/\s+/g, ' ').trim();
+  return { amount, name };
+}
+function itemsFor(outletId) {
+  return S.items.filter((i) => i.active && (!i.outlet_id || i.outlet_id === outletId));
+}
+function matchItem(name, outletId) {
+  const n = name.toLowerCase().trim(); if (!n) return null;
+  let best = null, score = 0;
+  for (const it of itemsFor(outletId)) {
+    let s = 0;
+    const lab = it.label.toLowerCase(), hi = (it.label_hi || '').toLowerCase();
+    if (n === lab || (hi && n === hi)) s = 10;
+    else if (n.includes(lab) || (hi && n.includes(hi))) s = 6 + lab.length / 20;
+    for (const k of it.keywords || []) if (k.length >= 3 && n.includes(k.toLowerCase())) s = Math.max(s, 4 + k.length / 20);
+    if (s > score) { score = s; best = it; }
+  }
+  return score >= 4 ? best : null;
+}
+function suggestCats(name) {
+  const n = (name || '').toLowerCase();
+  const cats = S.cats.filter((c) => c.active && c.kind === 'expense');
+  const scored = cats.map((c) => {
+    let s = 0;
+    for (const k of c.keywords || []) if (k.length >= 3 && n.includes(k.toLowerCase())) s = Math.max(s, k.length);
+    if (n && c.name.toLowerCase().split(/\W+/).some((w) => w.length >= 4 && n.includes(w))) s = Math.max(s, 3);
+    return { c, s };
+  });
+  const sug = scored.filter((x) => x.s > 0).sort((a, b) => b.s - a.s).map((x) => x.c);
+  const rest = cats.filter((c) => !sug.includes(c));
+  return { sug, all: [...sug, ...rest] };
+}
+
+// ---------------------------------------------------------------- labels
+const MODE_TAG = {
+  expense: { cash: 'Cash · नकद', wallet: 'Wallet · वॉलेट', online: 'Bank', none: '' },
+  sale: { cash: 'Cash in hand', online: 'Online', aggregator: 'Bank next day' },
+  adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary' },
+};
+function tagOf(e) {
+  if (e.kind === 'expense') return MODE_TAG.expense[e.mode] || '';
+  return MODE_TAG[e.kind][e.sub] || '';
+}
+const STATUS = {
+  open: ['open', 'Open · चालू'], submitted: ['submitted', 'Closed – waiting match'],
+  mismatch: ['mismatch', 'Mismatch'], matched: ['matched', 'Matched ✓'], locked: ['locked', 'Locked'],
+};
+const badge = (st) => `<span class="badge st-${STATUS[st]?.[0] || 'open'}">${esc(STATUS[st]?.[1] || st)}</span>`;
+function diffText(d) {
+  if (d == null) return '';
+  d = Number(d);
+  if (d === 0) return 'All matched';
+  return d > 0 ? inr(d) + ' Short' : inr(-d) + ' Excess';
+}
+const msgClass = (b) => /short/i.test(b) ? 'short' : /excess/i.test(b) ? 'excess' : /matched/i.test(b) ? 'ok' : '';
+
+// =====================================================================
+// VIEWS
+// =====================================================================
+const VIEWS = {};
+
+VIEWS.boot = async () => `<div class="splash"><div class="logo">DayClose</div></div>`;
+
+VIEWS.login = async (r) => {
+  const signup = r.signup;
+  return `<div class="login">
+    <div class="logo">DayClose</div>
+    <div class="muted">${signup ? 'Create account · नया खाता' : 'Login · लॉगिन करें'}</div>
+    ${signup ? `<label class="f" for="lg_name">Your name · आपका नाम</label><input class="in" id="lg_name" autocomplete="name">` : ''}
+    <label class="f" for="lg_id">Login ID</label>
+    <input class="in" id="lg_id" autocapitalize="none" autocomplete="username" placeholder="e.g. camp1">
+    <label class="f" for="lg_pin">PIN (6 digits)</label>
+    <input class="in" id="lg_pin" type="password" inputmode="numeric" autocomplete="${signup ? 'new-password' : 'current-password'}" placeholder="••••••">
+    <button class="btn teal" data-act="${signup ? 'doSignup' : 'doLogin'}">${signup ? 'Create account' : 'Login · लॉगिन'}</button>
+    <button class="btn ghost" data-act="toggleSignup">${signup ? 'I already have a login' : 'First time? Create account'}</button>
+    <div class="small muted center">v${APP_VERSION}</div>
+  </div>`;
+};
+
+VIEWS.pending = async () => `<div class="login">
+  <div class="logo">DayClose</div>
+  <div class="banner b-note">Your login is created. Ask the manager to approve it and choose your outlet.<br>मैनेजर से अपना लॉगिन चालू करवाएँ।</div>
+  <button class="btn teal" data-act="recheck">Check again · फिर देखें</button>
+  <button class="btn ghost" data-act="signOut">Logout</button>
+</div>`;
+
+// ---------- STAFF CHAT (also used by manager for Wrapstick / QSR) ----------
+VIEWS.chat = async (r) => {
+  const outlet = outletById(r.outletId);
+  const [sumQ, entQ, msgQ, walQ] = await Promise.all([
+    sb.from('day_summary').select('*').eq('id', r.dayId).maybeSingle(),
+    sb.from('entries').select('*').eq('day_id', r.dayId).order('created_at'),
+    sb.from('messages').select('*').eq('day_id', r.dayId).order('created_at'),
+    sb.rpc('wallet_balance', { p_outlet: r.outletId, p_date: r.date }),
+  ]);
+  for (const x of [sumQ, entQ, msgQ]) if (x.error) throw x.error;
+  const d = sumQ.data;
+  const pending = obGet().filter((e) => e.day_id === r.dayId).map((e) => ({ ...e, _pending: true }));
+  const timeline = [
+    ...entQ.data.map((e) => ({ t: 'e', at: e.created_at, e })),
+    ...pending.map((e) => ({ t: 'e', at: e.created_at, e })),
+    ...msgQ.data.map((m) => ({ t: 'm', at: m.created_at, m })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const all = [...entQ.data, ...pending];
+  const sumBy = (f) => all.filter(f).reduce((a, e) => a + Number(e.amount), 0);
+  const cashOut = sumBy((e) => e.kind === 'expense' && e.mode === 'cash');
+  const walOut = sumBy((e) => e.kind === 'expense' && e.mode === 'wallet');
+  const salesIn = sumBy((e) => e.kind === 'sale');
+  const editable = !['matched', 'locked'].includes(d.status) || isAdmin();
+  const items = itemsFor(r.outletId);
+  const saleChips = items.filter((i) => i.kind !== 'expense');
+  const expChips = items.filter((i) => i.kind === 'expense');
+  const isToday = r.date === todayIST();
+  const admin = isAdmin();
+
+  const head = `<div class="topbar">
+    ${admin ? `<button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>` : `<div class="avatar">${esc(outlet?.name?.[0] || 'D')}</div>`}
+    <div class="grow">
+      <div class="t1">${esc(outlet?.name || '')} · Day Close</div>
+      <div class="t2" style="display:flex;align-items:center;gap:4px">
+        <button class="icon-btn" style="width:28px;height:28px" aria-label="Previous day" data-act="chatDay" data-n="-1">${ICON.back}</button>
+        <span>${isToday ? 'आज · ' : ''}${esc(fmtDate(r.date))}</span>
+        ${isToday ? '' : `<button class="icon-btn" style="width:28px;height:28px" aria-label="Next day" data-act="chatDay" data-n="1">${ICON.next}</button>`}
+      </div>
+    </div>
+    ${admin
+      ? `<button class="pill-btn" data-act="openMatch" data-day="${d.id}">Match</button>`
+      : (editable ? `<button class="pill-btn" data-act="closeDay">${d.status === 'mismatch' ? 'Resend' : 'Close Day'}</button>` : badge(d.status))}
+    ${admin ? '' : `<button class="icon-btn" aria-label="Menu" data-act="staffMenu">${ICON.gear}</button>`}
+  </div>`;
+
+  const strip = `<div class="summary">
+    <div><div class="k">Cash out · नकद</div><div class="v">${inr(cashOut)}</div></div>
+    <div><div class="k">Wallet · वॉलेट</div><div class="v">${inr(walOut)}</div></div>
+    <div class="s"><div class="k">Sales · बिक्री</div><div class="v">${inr(salesIn)}</div></div>
+  </div>`;
+
+  let bodyHtml = `<div class="sys">Opening cash ${inr(d.opening_cash)} · Wallet balance ${inr(walQ.data ?? 0)}</div>`;
+  if (!timeline.length) bodyHtml += `<div class="sys" style="background:#fff;color:var(--muted)">Tap a button below to add today's entries<br>नीचे बटन दबाकर आज का हिसाब डालें</div>`;
+  for (const x of timeline) {
+    if (x.t === 'm') {
+      const m = x.m, mine = m.from_user === S.user.id;
+      bodyHtml += `<div class="msg ${mine ? 'mine' : msgClass(m.body)}">${esc(m.body)}<div class="time">${esc(timeOf(m.created_at))}</div></div>`;
+    } else {
+      const e = x.e, cat = catById(e.category_id);
+      bodyHtml += `<button class="bubble ${e.kind} ${e._pending ? 'pending' : ''}" ${e._pending || !editable ? '' : `data-act="editEntry" data-id="${e.id}"`}>
+        <div class="lb">${esc(e.label)}</div>
+        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}</div>` : ''}
+        <div class="ln"><span class="amt">${inr(e.amount)}</span><span class="tag ${e.mode === 'wallet' ? 'wallet' : ''}">${esc(tagOf(e))} ${e._pending ? '⏳' : '✓'}</span></div>
+      </button>`;
+    }
+  }
+  if (d.status === 'mismatch' && !admin) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
+  if (d.status === 'matched' || d.status === 'locked') bodyHtml += `<div class="banner b-ok center">Day matched ✓ · हिसाब सही है</div>`;
+
+  const bottom = editable ? `
+    <div class="chips" aria-label="Sales">${saleChips.map((i) => `<button class="chip ${i.kind === 'sale' ? 'sale' : 'adj'}" data-act="pickItem" data-id="${i.id}">${esc(i.label)}${i.label_hi ? ' · ' + esc(i.label_hi) : ''}</button>`).join('')}</div>
+    <div class="chips" aria-label="Expenses">${expChips.map((i) => `<button class="chip" data-act="pickItem" data-id="${i.id}">${esc(i.label)}${i.label_hi ? ' · ' + esc(i.label_hi) : ''}</button>`).join('')}</div>
+    <div class="inputbar">
+      <button class="round" aria-label="New item" data-act="newItem">${ICON.plus}</button>
+      <label for="freetext" class="hidden">Type an entry</label>
+      <input id="freetext" placeholder="Type e.g. 120 bun · लिखें" enterkeyhint="send" autocomplete="off">
+      <button class="round go ${S.recording ? 'rec' : ''}" id="micbtn" aria-label="Speak or send" data-act="micOrSend">${S.draft.trim() ? ICON.send : ICON.mic}</button>
+    </div>` : '';
+
+  return `<div class="screen">${head}${strip}<div class="chat">${bodyHtml}</div>${bottom}</div>`;
+};
+
+// ---------- ADMIN HOME ----------
+function adminNav(on) {
+  const b = (k, icon, label) => `<button class="${on === k ? 'on' : ''}" data-act="nav" data-to="${k}">${icon}<span>${label}</span></button>`;
+  return `<nav class="bottomnav">${b('home', ICON.home, 'Today')}${b('history', ICON.list, 'Reports')}${b('wallet', ICON.wallet, 'Wallet')}${b('settings', ICON.gear, 'Settings')}</nav>`;
+}
+
+VIEWS.home = async (r) => {
+  const date = r.date || todayIST();
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const { data, error } = await sb.from('day_summary').select('*').eq('date', date);
+  if (error) throw error;
+  const byOutlet = Object.fromEntries(data.map((d) => [d.outlet_id, d]));
+  const reviews = data.reduce((a, d) => a + Number(d.review_count || 0), 0);
+  const tiles = outlets.map((o) => {
+    const d = byOutlet[o.id];
+    let line = '', big = '';
+    if (!d || !d.entry_count) line = o.staff_entry ? 'No entries yet · waiting for staff' : 'You enter this outlet';
+    else {
+      line = `${d.entry_count} entries · Petpooja should be ${inr(d.expected_sales)}`;
+      if (d.difference != null && ['mismatch', 'matched', 'locked'].includes(d.status)) big = diffText(d.difference);
+    }
+    const col = d?.difference > 0 ? 'var(--short)' : d?.difference < 0 ? 'var(--excess)' : 'var(--teal-d)';
+    return `<button class="tile" data-act="openOutlet" data-id="${o.id}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="name">${esc(o.name)}</span>${badge(d?.status || 'open')}</div>
+      <div class="sub">${esc(line)}</div>
+      ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : ''}
+      ${d?.status === 'submitted' ? `<div class="banner b-note">Enter Petpooja sales to match</div>` : ''}
+    </button>`;
+  }).join('');
+  return `<div class="screen wide">
+    <div class="topbar">
+      <div class="grow"><div class="t2">${esc(S.profile.name || 'Central Manager')}</div><div class="t1" style="font-size:20px;font-weight:700">Day Close</div></div>
+      <button class="icon-btn dark" aria-label="Previous day" data-act="homeDay" data-n="-1">${ICON.back}</button>
+      <div style="font-weight:600;font-size:14px;min-width:92px;text-align:center">${esc(fmtDate(date))}</div>
+      <button class="icon-btn dark" aria-label="Next day" data-act="homeDay" data-n="1" ${date >= todayIST() ? 'disabled style="opacity:.3"' : ''}>${ICON.next}</button>
+    </div>
+    <div class="body">
+      ${reviews ? `<div class="banner b-note">${reviews} new item(s) added by staff — check their category in the outlet's match screen.</div>` : ''}
+      <div class="tiles">${tiles}</div>
+    </div>
+    ${adminNav('home')}
+  </div>`;
+};
+
+// ---------- MATCH ----------
+VIEWS.match = async (r) => {
+  const [sumQ, entQ] = await Promise.all([
+    sb.from('day_summary').select('*').eq('id', r.dayId).maybeSingle(),
+    sb.from('entries').select('*').eq('day_id', r.dayId).order('created_at'),
+  ]);
+  if (sumQ.error) throw sumQ.error; if (entQ.error) throw entQ.error;
+  const d = sumQ.data, ents = entQ.data;
+  const wal = await sb.rpc('wallet_balance', { p_outlet: d.outlet_id, p_date: d.date });
+  const expCats = S.cats.filter((c) => c.kind === 'expense' && c.active);
+  const group = (title, list) => !list.length ? '' : `<div class="card"><h3>${esc(title)}</h3><div class="list">${list.map((e) => `
+    <div class="li">
+      <div class="grow"><div class="t">${esc(e.label)}${e.needs_review ? ' <span class="badge st-submitted">new</span>' : ''}</div>
+      ${e.kind === 'expense' ? `<select aria-label="Category for ${esc(e.label)}" data-change="setCat" data-id="${e.id}">${expCats.map((c) => `<option value="${c.id}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : `<div class="s">${esc(tagOf(e))}</div>`}
+      </div>
+      <div class="a">${inr(e.amount)}</div>
+    </div>`).join('')}</div></div>`;
+  const diff = d.difference;
+  const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
+      <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
+      <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : 'Cash, online and Petpooja agree.'}</div></div>`;
+  const wa = `https://wa.me/?text=${encodeURIComponent(`DayClose · ${d.outlet_name} · ${fmtDate(d.date)}\n${diffText(diff)}\nPetpooja ${inr(d.petpooja_sales)} · Reported ${inr(d.expected_sales)}`)}`;
+  const locked = d.status === 'locked';
+  return `<div class="screen wide">
+    <div class="topbar">
+      <button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">${esc(d.outlet_name)} · Match</div><div class="t2">${esc(fmtDate(d.date))}</div></div>
+      ${badge(d.status)}
+    </div>
+    <div class="body">
+      ${d.status === 'open' && outletById(d.outlet_id)?.staff_entry ? `<div class="banner b-note">Staff have not closed this day yet.</div>` : ''}
+      ${d.status === 'submitted' ? `<div class="banner b-note">${esc(d.outlet_name)} has closed the day. Enter Petpooja sales to match.</div>` : ''}
+      <div class="card">
+        <label class="f" for="pp">Petpooja total sales – ${esc(d.outlet_name)} (₹)</label>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input class="in money" id="pp" type="number" inputmode="decimal" value="${d.petpooja_sales ?? ''}" placeholder="0" ${locked ? 'disabled' : ''}>
+          ${locked ? '' : `<button class="btn teal" style="width:auto;padding:0 22px;height:66px" data-act="doMatch" data-day="${d.id}">Match</button>`}
+        </div>
+      </div>
+      ${res}
+      <div class="card">
+        <h3>Sales match</h3>
+        <div class="row"><span class="l">Cash in hand (after expenses)</span><span>${inr(d.cash_net)}</span></div>
+        <div class="row"><span class="l">+ Cash expenses</span><span>${inr(d.cash_expenses)}</span></div>
+        <div class="row"><span class="l">+ Online (PP)</span><span>${inr(d.online)}</span></div>
+        <div class="row"><span class="l">+ Ownly / aggregator</span><span>${inr(d.aggregator)}</span></div>
+        <div class="row"><span class="l">+ Cancelled bills</span><span>${inr(d.cancelled)}</span></div>
+        ${S.settings.comp_in_petpooja ? `<div class="row"><span class="l">+ Complimentary</span><span>${inr(d.complimentary)}</span></div>` : ''}
+        <div class="hr"></div>
+        <div class="row b"><span>Petpooja should show</span><span>${inr(d.expected_sales)}</span></div>
+        ${d.petpooja_sales != null ? `<div class="row b"><span>Petpooja shows</span><span>${inr(d.petpooja_sales)}</span></div>` : ''}
+      </div>
+      <div class="card">
+        <h3>Cash & wallet (carried forward)</h3>
+        <button class="row" style="width:100%;border:0;background:none;padding:5px 0" data-act="editOpening" data-day="${d.id}" data-v="${d.opening_cash}" ${locked ? 'disabled' : ''}><span class="l">Opening cash ${locked ? '' : '✎'}</span><span>${inr(d.opening_cash)}</span></button>
+        <div class="row"><span class="l">+ Cash in hand (today)</span><span>${inr(d.cash_net)}</span></div>
+        <div class="hr"></div>
+        <div class="row b"><span>Closing cash</span><span>${inr(d.closing_cash)}</span></div>
+        <div class="row"><span class="l">Wallet balance</span><span>${inr(wal.data ?? 0)}</span></div>
+        <div class="row"><span class="l">Wallet spent today</span><span>${inr(d.wallet_expenses)}</span></div>
+      </div>
+      ${group('Sales', ents.filter((e) => e.kind === 'sale'))}
+      ${group('Adjustments', ents.filter((e) => e.kind === 'adjustment'))}
+      ${group('Cash expenses', ents.filter((e) => e.kind === 'expense' && e.mode === 'cash'))}
+      ${group('Wallet / bank expenses', ents.filter((e) => e.kind === 'expense' && e.mode !== 'cash'))}
+      ${d.note ? `<div class="banner b-note">Note: ${esc(d.note)}</div>` : ''}
+      <div class="btnrow">
+        <button class="btn ghost" data-act="openChat" data-outlet="${d.outlet_id}" data-date="${d.date}">Add / edit entries</button>
+        ${diff ? `<a class="btn ghost" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${wa}" target="_blank" rel="noopener">Share on WhatsApp</a>` : ''}
+        ${locked ? `<button class="btn ghost" data-act="unlock" data-day="${d.id}">Unlock</button>`
+                 : (d.petpooja_sales != null ? `<button class="btn" data-act="lock" data-day="${d.id}" data-diff="${diff}">${diff ? 'Accept & lock' : 'Lock day'}</button>` : '')}
+      </div>
+    </div>
+  </div>`;
+};
+
+// ---------- REPORTS (Phase 1: day list, category totals, CSV) ----------
+VIEWS.history = async (r) => {
+  const to = r.to || todayIST();
+  const from = r.from || to.slice(0, 8) + '01';
+  const outletId = r.outlet || '';
+  let q = sb.from('day_summary').select('*').gte('date', from).lte('date', to).order('date', { ascending: false }).limit(2000);
+  let qe = sb.from('entries').select('date,outlet_id,kind,sub,mode,label,amount,category_id').gte('date', from).lte('date', to).limit(20000);
+  if (outletId) { q = q.eq('outlet_id', outletId); qe = qe.eq('outlet_id', outletId); }
+  const [dq, eq] = await Promise.all([q, qe]);
+  if (dq.error) throw dq.error; if (eq.error) throw eq.error;
+  S._report = { days: dq.data, entries: eq.data, from, to };
+  const days = dq.data, ents = eq.data;
+  const T = (k) => days.reduce((a, d) => a + Number(d[k] || 0), 0);
+  const sales = T('cash_net') + T('cash_expenses') + T('online') + T('aggregator');
+  const exp = ents.filter((e) => e.kind === 'expense');
+  const expTotal = exp.reduce((a, e) => a + Number(e.amount), 0);
+  const short = days.filter((d) => d.difference > 0).reduce((a, d) => a + Number(d.difference), 0);
+  const excess = days.filter((d) => d.difference < 0).reduce((a, d) => a - Number(d.difference), 0);
+  const byCat = {};
+  for (const e of exp) { const c = catById(e.category_id); const k = c ? c.grp + ' › ' + c.name : 'Uncategorised'; byCat[k] = (byCat[k] || 0) + Number(e.amount); }
+  const catRows = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  const comp = ents.filter((e) => e.sub === 'complimentary').reduce((a, e) => a + Number(e.amount), 0);
+  return `<div class="screen wide">
+    <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Reports</div><div class="t2">${esc(fmtDate(from))} – ${esc(fmtDate(to))}</div></div></div>
+    <div class="body">
+      <div class="card">
+        <div class="grid2">
+          <div><label class="f" for="r_from">From</label><input class="in" type="date" id="r_from" value="${from}"></div>
+          <div><label class="f" for="r_to">To</label><input class="in" type="date" id="r_to" value="${to}"></div>
+          <div><label class="f" for="r_outlet">Outlet</label><select class="in" id="r_outlet"><option value="">All outlets</option>${S.outlets.map((o) => `<option value="${o.id}" ${o.id === outletId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
+        </div>
+        <div class="btnrow" style="margin-top:10px">
+          <button class="btn teal" data-act="runReport">Show</button>
+          <button class="btn ghost" data-act="csvDays">Days → Excel (CSV)</button>
+          <button class="btn ghost" data-act="csvEntries">All entries → Excel (CSV)</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h3>Sales received</h3><div style="font-size:24px;font-weight:700">${inr(sales)}</div></div>
+        <div class="card"><h3>Expenses entered</h3><div style="font-size:24px;font-weight:700">${inr(expTotal)}</div></div>
+        <div class="card"><h3>Sales − expenses</h3><div style="font-size:24px;font-weight:700">${inr(sales - expTotal)}</div><div class="small muted">Before Store invoices & salaries (Phase 2–3)</div></div>
+        <div class="card" style="background:var(--short-l);color:var(--short)"><h3 style="color:var(--short)">Short / Excess</h3><div style="font-size:22px;font-weight:700">${inr(short)} short</div><div class="small">${inr(excess)} excess</div></div>
+      </div>
+      <div class="card"><h3>Expenses by category</h3>
+        <div class="tablewrap"><table><thead><tr><th>Group › Category</th><th>Amount</th><th>Share</th></tr></thead><tbody>
+        ${catRows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${inr(v)}</td><td>${expTotal ? Math.round(v / expTotal * 100) : 0}%</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No expenses</td></tr>'}
+        </tbody>${comp ? `<tfoot><tr><td>Staff food (complimentary, at menu value)</td><td>${inr(comp)}</td><td></td></tr></tfoot>` : ''}</table></div>
+      </div>
+      <div class="card"><h3>Days</h3>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Date</th><th class="l">Outlet</th><th class="l">Status</th><th>Should be</th><th>Petpooja</th><th>Difference</th><th>Cash exp.</th><th>Wallet exp.</th><th>Closing cash</th></tr></thead>
+          <tbody>${days.map((d) => `<tr data-act="openDay" data-day="${d.id}" style="cursor:pointer">
+            <td>${esc(fmtDate(d.date))}</td><td class="l">${esc(d.outlet_name)}</td><td class="l">${badge(d.status)}</td>
+            <td>${inr(d.expected_sales)}</td><td>${d.petpooja_sales == null ? '—' : inr(d.petpooja_sales)}</td>
+            <td style="color:${d.difference > 0 ? 'var(--short)' : d.difference < 0 ? 'var(--excess)' : 'inherit'}">${d.difference == null ? '—' : esc(diffText(d.difference))}</td>
+            <td>${inr(d.cash_expenses)}</td><td>${inr(d.wallet_expenses)}</td><td>${inr(d.closing_cash)}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">No days in this range</td></tr>'}
+          </tbody></table></div>
+      </div>
+    </div>
+    ${adminNav('history')}
+  </div>`;
+};
+
+// ---------- WALLET ----------
+VIEWS.wallet = async () => {
+  const date = todayIST();
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const bals = await Promise.all(outlets.map((o) => sb.rpc('wallet_balance', { p_outlet: o.id, p_date: date })));
+  const { data: tx, error } = await sb.from('wallet_txns').select('*').order('created_at', { ascending: false }).limit(40);
+  if (error) throw error;
+  return `<div class="screen wide">
+    <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Wallets</div><div class="t2">Money issued to outlets for payments</div></div></div>
+    <div class="body">
+      <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
+      <div class="card"><h3>Recent</h3><div class="list">${tx.map((t) => `<div class="li"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div></div>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
+    </div>
+    ${adminNav('wallet')}
+  </div>`;
+};
+
+// ---------- SETTINGS ----------
+VIEWS.settings = async (r) => {
+  const tab = r.tab || 'buttons';
+  const tabs = [['buttons', 'Buttons'], ['categories', 'Categories'], ['parties', 'Parties'], ['people', 'People'], ['options', 'Options']];
+  let content = '';
+  if (tab === 'buttons') {
+    content = `<button class="btn teal" data-act="editItemCfg">+ Add button</button>
+    <div class="card"><div class="list">${S.items.map((i) => `<button class="li" data-act="editItemCfg" data-id="${i.id}">
+      <div class="grow"><div class="t">${esc(i.label)}${i.label_hi ? ' · ' + esc(i.label_hi) : ''}${i.active ? '' : ' <span class="badge st-open">hidden</span>'}</div>
+      <div class="s">${esc(i.kind)}${i.sub ? ' / ' + esc(i.sub) : ''} · ${esc(catById(i.category_id)?.name || '—')} · ${esc(i.default_mode)} · ${esc(i.outlet_id ? outletById(i.outlet_id)?.name : 'All outlets')}</div></div>
+      <div class="s">#${i.sort}</div></button>`).join('')}</div></div>`;
+  } else if (tab === 'categories') {
+    content = `<button class="btn teal" data-act="editCatCfg">+ Add category</button>
+    <div class="card"><div class="list">${S.cats.map((c) => `<button class="li" data-act="editCatCfg" data-id="${c.id}">
+      <div class="grow"><div class="t">${esc(c.name)}${c.name_hi ? ' · ' + esc(c.name_hi) : ''}${c.active ? '' : ' <span class="badge st-open">hidden</span>'}</div>
+      <div class="s">${esc(c.grp)} · ${esc(c.kind)}${c.keywords?.length ? ' · ' + esc(c.keywords.slice(0, 6).join(', ')) : ''}</div></div></button>`).join('')}</div></div>`;
+  } else if (tab === 'parties') {
+    content = `<button class="btn teal" data-act="editPartyCfg">+ Add party / supplier</button>
+    <div class="card"><div class="list">${S.parties.map((p) => `<button class="li" data-act="editPartyCfg" data-id="${p.id}">
+      <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${esc(catById(p.category_id)?.name || '—')} · usually ${esc(p.default_mode)}${p.phone ? ' · ' + esc(p.phone) : ''}</div></div></button>`).join('') || '<div class="muted small">No parties yet</div>'}</div></div>`;
+  } else if (tab === 'people') {
+    const { data, error } = await sb.from('profiles').select('*').order('created_at');
+    if (error) throw error;
+    S.people = data;
+    content = `<button class="btn teal" data-act="addPerson">+ Add staff login</button>
+    <div class="card"><div class="list">${data.map((p) => `<button class="li" data-act="editPerson" data-id="${p.user_id}">
+      <div class="grow"><div class="t">${esc(p.name || p.login_id)}</div><div class="s">Login: ${esc(p.login_id)} · ${esc(p.role)}${p.outlet_id ? ' · ' + esc(outletById(p.outlet_id)?.name || '') : ''}</div></div>
+      ${p.role === 'pending' ? '<span class="badge st-submitted">approve</span>' : ''}</button>`).join('')}</div></div>`;
+  } else {
+    const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    content = `<div class="card">
+      <h3>Matching</h3>
+      <label class="li" style="cursor:pointer"><div class="grow"><div class="t">Petpooja total includes complimentary (staff food) bills</div><div class="s">Turn on only if Petpooja's sales figure counts complimentary bills</div></div>
+      <input type="checkbox" data-change="setComp" ${S.settings.comp_in_petpooja ? 'checked' : ''} style="width:24px;height:24px"></label>
+    </div>
+    <div class="card"><h3>Alerts on this device</h3>
+      <div class="small muted" style="margin-bottom:8px">Status: ${esc(perm)}</div>
+      <button class="btn ghost" data-act="enableAlerts">Turn on alerts</button></div>
+    <div class="card"><h3>App</h3>
+      <div class="small muted" style="margin-bottom:8px">Version ${APP_VERSION} · logged in as ${esc(S.profile.login_id)} (${esc(S.profile.role)})</div>
+      <div class="btnrow"><button class="btn ghost" data-act="checkUpdate">Check for update</button><button class="btn danger" data-act="signOut">Logout</button></div></div>`;
+  }
+  return `<div class="screen wide">
+    <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Settings</div></div></div>
+    <div class="body">
+      <div class="tabs">${tabs.map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="setTab" data-tab="${k}">${l}</button>`).join('')}</div>
+      ${content}
+    </div>
+    ${adminNav('settings')}
+  </div>`;
+};
+
+// =====================================================================
+// SHEETS
+// =====================================================================
+const SHEETS = {};
+
+// Add / edit one entry
+SHEETS.entry = (s) => {
+  const isExp = s.kind === 'expense';
+  const isNew = s.isNewItem;
+  const { sug, all } = isNew || (s.editId && isExp) ? suggestCats(s.name) : { sug: [], all: [] };
+  const chosen = s.catId || (isNew ? sug[0]?.id : null);
+  return `<div class="sheet-head"><div class="t">${esc(isNew ? 'New item · नया' : s.label)}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+    ${isNew ? `
+      <label class="f" for="sh_name">What is it for? · किस लिए? (e.g. Marker)</label>
+      <input class="in" id="sh_name" data-model="name" value="${esc(s.name || '')}" placeholder="Type name · नाम लिखें" ${s.name ? '' : 'autofocus'}>
+      <div class="f">Which category? · कौन सी श्रेणी?</div>
+      <div class="catchips" id="catchips">${catChipsHtml(s)}</div>` : ''}
+    <label class="f" for="sh_amt">Amount · रकम (₹)</label>
+    <input class="in money" id="sh_amt" data-model="amount" type="number" inputmode="decimal" value="${esc(s.amount || '')}" placeholder="0" ${isNew && !s.name ? '' : 'autofocus'}>
+    ${isExp ? `<div class="seg">
+      <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Cash · नकद</button>
+      <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet · वॉलेट</button>
+    </div>` : ''}
+    ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+    <button class="btn" data-act="saveEntry">${s.editId ? 'Save · सेव करें' : 'Add · जोड़ें'}</button>
+    ${s.editId ? `<button class="btn danger" data-act="deleteEntry">Delete · हटाएँ</button>` : ''}`;
+};
+function catChipsHtml(s) {
+  const { sug, all } = suggestCats(s.name);
+  const chosen = s.catId || sug[0]?.id;
+  return all.slice(0, 14).map((c) => `<button class="${c.id === chosen ? 'on' : ''}" data-act="pickCat" data-id="${c.id}">${sug.includes(c) ? '★ ' : ''}${esc(c.name)}</button>`).join('')
+    + `<button class="${s.catId === 'ASK' ? 'on' : ''}" data-act="pickCat" data-id="ASK">Not sure – ask manager</button>`;
+}
+
+// Close day confirmation
+SHEETS.closeDay = (s) => {
+  const d = s.d;
+  return `<div class="sheet-head"><div class="t">Close day · दिन बंद करें</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+    <div class="row"><span class="l">Cash in hand · नकद</span><b>${inr(d.cash_net)}</b></div>
+    <div class="row"><span class="l">Online / PP</span><b>${inr(d.online)}</b></div>
+    <div class="row"><span class="l">Ownly</span><b>${inr(d.aggregator)}</b></div>
+    <div class="row"><span class="l">Cancelled · कैंसिल</span><b>${inr(d.cancelled)}</b></div>
+    <div class="row"><span class="l">Cash expenses · नकद खर्च</span><b>${inr(d.cash_expenses)}</b></div>
+    <div class="row"><span class="l">Wallet expenses · वॉलेट खर्च</span><b>${inr(d.wallet_expenses)}</b></div>
+    <div class="hr"></div>
+    <div class="row b"><span>Total sales · कुल बिक्री</span><span>${inr(d.expected_sales)}</span></div>
+    ${d.cash_net === 0 ? `<div class="banner b-short">Cash in hand is ₹0. Did you forget to add "Cash"? · "Cash" डालना भूल गए?</div>` : ''}
+    <button class="btn teal" data-act="confirmClose">Send to manager · मैनेजर को भेजें</button>`;
+};
+
+// Generic form
+SHEETS.form = (s) => `<div class="sheet-head"><div class="t">${esc(s.title)}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  ${s.fields.map((f) => {
+    const id = 'ff_' + f.key;
+    if (f.type === 'check') return `<label class="li" style="cursor:pointer"><div class="grow t">${esc(f.label)}</div><input type="checkbox" id="${id}" ${f.value ? 'checked' : ''} style="width:24px;height:24px"></label>`;
+    if (f.type === 'select') return `<label class="f" for="${id}">${esc(f.label)}</label><select class="in" id="${id}">${f.options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(f.value ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    return `<label class="f" for="${id}">${esc(f.label)}</label><input class="in ${f.money ? 'money' : ''}" id="${id}" type="${f.type || 'text'}" ${f.type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(f.value ?? '')}" placeholder="${esc(f.placeholder || '')}" ${f.autofocus ? 'autofocus' : ''}>`;
+  }).join('')}
+  ${s.hint ? `<div class="banner b-note">${esc(s.hint)}</div>` : ''}
+  <button class="btn teal" data-act="formSave">${esc(s.saveLabel || 'Save')}</button>
+  ${s.onDelete ? `<button class="btn danger" data-act="formDelete">${esc(s.deleteLabel || 'Delete')}</button>` : ''}`;
+function readForm() {
+  const v = {};
+  for (const f of S.sheet.fields) {
+    const el = $('#ff_' + f.key); if (!el) continue;
+    v[f.key] = f.type === 'check' ? el.checked : f.type === 'number' ? (el.value === '' ? null : num(el.value)) : el.value.trim();
+  }
+  return v;
+}
+const KIND_OPTS = [['expense', 'Expense'], ['sale', 'Sale'], ['adjustment', 'Adjustment']];
+const SUB_OPTS = [['', '— (expenses)'], ['cash', 'Sale: cash in hand'], ['online', 'Sale: online'], ['aggregator', 'Sale: aggregator (bank next day)'], ['cancel', 'Adjustment: cancelled bill'], ['complimentary', 'Adjustment: complimentary']];
+const MODE_OPTS = [['cash', 'Cash'], ['wallet', 'Wallet'], ['online', 'Online / bank'], ['none', 'None']];
+const outletOpts = (allLabel) => [['', allLabel], ...S.outlets.map((o) => [o.id, o.name])];
+const catOpts = (kind) => [['', '—'], ...S.cats.filter((c) => !kind || c.kind === kind).map((c) => [c.id, c.name])];
+
+// =====================================================================
+// ACTIONS
+// =====================================================================
+const ACT = {};
+
+ACT.back = () => history.back();
+ACT.nav = (el) => go(el.dataset.to, el.dataset.to === 'home' ? { date: todayIST() } : {}, true);
+ACT.closeSheet = () => closeSheet();
+ACT.sheetBg = (el, ev) => { if (ev.target === el) closeSheet(); };
+
+// ---- login
+ACT.toggleSignup = () => go('login', { signup: !S.route.signup }, true);
+ACT.doLogin = async () => {
+  const id = $('#lg_id').value, pin = $('#lg_pin').value;
+  if (!id || !pin) return toast('Enter login ID and PIN');
+  const { error } = await sb.auth.signInWithPassword({ email: toEmail(id), password: pin });
+  if (error) return toast(/invalid/i.test(error.message) ? 'Wrong ID or PIN · गलत ID या PIN' : error.message);
+  afterLogin();
+};
+ACT.doSignup = async () => {
+  const name = $('#lg_name').value.trim(), id = $('#lg_id').value.trim(), pin = $('#lg_pin').value;
+  if (!name || !id || pin.length < 6) return toast('Fill name, ID and a 6-digit PIN');
+  const { data, error } = await sb.auth.signUp({ email: toEmail(id), password: pin, options: { data: { name } } });
+  if (error) return toast(error.message);
+  if (!data.session) return toast('Account made. In Supabase, turn OFF "Confirm email", then login.', 6000);
+  afterLogin();
+};
+ACT.recheck = () => afterLogin();
+ACT.signOut = async () => { await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
+
+// ---- staff chat
+ACT.chatDay = async (el) => {
+  const r = S.route, date = addDays(r.date, Number(el.dataset.n));
+  if (date > todayIST()) return;
+  openChat(r.outletId, date, true);
+};
+ACT.pickItem = (el) => {
+  const it = S.items.find((i) => i.id === el.dataset.id);
+  startEntry(it, '');
+};
+function startEntry(it, amount) {
+  openSheet({
+    type: 'entry', itemId: it.id, label: it.label + (it.label_hi ? ' · ' + it.label_hi : ''),
+    kind: it.kind, sub: it.sub, catId: it.category_id, partyId: it.party_id,
+    mode: it.kind === 'expense' ? (it.default_mode === 'wallet' ? 'wallet' : 'cash') : (it.sub === 'cash' ? 'cash' : it.kind === 'sale' ? 'online' : 'none'),
+    amount: amount || '',
+  });
+}
+ACT.newItem = (el, ev, name = '', amount = '') => openSheet({ type: 'entry', isNewItem: true, kind: 'expense', mode: 'cash', name, amount, catId: null });
+ACT.setMode = (el) => { S.sheet.mode = el.dataset.m; renderSheet(); };
+ACT.pickCat = (el) => { S.sheet.catId = el.dataset.id; $('#catchips').innerHTML = catChipsHtml(S.sheet); };
+ACT.saveEntry = async (el) => {
+  const s = S.sheet, r = S.route;
+  const amount = num(s.amount);
+  if (!(amount > 0)) return toast('Enter amount · रकम डालें');
+  el.disabled = true;
+  try {
+    if (s.editId) {
+      const patch = { amount, mode: s.kind === 'expense' ? s.mode : undefined };
+      if (s.kind === 'expense' && s.catId) { patch.category_id = s.catId; patch.needs_review = false; }
+      Object.keys(patch).forEach((k) => patch[k] === undefined && delete patch[k]);
+      const { error } = await sb.from('entries').update(patch).eq('id', s.editId);
+      if (error) throw error;
+    } else if (s.isNewItem) {
+      const name = (s.name || '').trim();
+      if (!name) { el.disabled = false; return toast('Type what it is for · नाम लिखें'); }
+      let catId = s.catId === 'ASK' ? (S.cats.find((c) => c.name === 'Other')?.id || null) : (s.catId || suggestCats(name).sug[0]?.id);
+      if (!catId) { el.disabled = false; return toast('Choose a category · श्रेणी चुनें'); }
+      // Save as a button for next time (same name at this outlet → reuse)
+      let item = S.items.find((i) => i.label.toLowerCase() === name.toLowerCase() && (!i.outlet_id || i.outlet_id === r.outletId));
+      if (!item) {
+        const { data, error } = await sb.from('quick_items').insert({
+          label: name, kind: 'expense', category_id: catId, default_mode: s.mode, outlet_id: r.outletId,
+          keywords: [name.toLowerCase()], sort: 60,
+        }).select().single();
+        if (!error && data) { S.items.push(data); item = data; }
+      }
+      await saveEntry({ day_id: r.dayId, kind: 'expense', mode: s.mode, category_id: catId, quick_item_id: item?.id || null,
+        label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin() });
+    } else {
+      await saveEntry({ day_id: r.dayId, kind: s.kind, sub: s.sub, mode: s.mode, category_id: s.catId, party_id: s.partyId,
+        quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button' });
+    }
+    S.draft = '';
+    closeSheet();
+    render();
+  } catch (e) { el.disabled = false; fail(e); }
+};
+ACT.editEntry = async (el) => {
+  const { data: e, error } = await sb.from('entries').select('*').eq('id', el.dataset.id).single();
+  if (error) return fail(error);
+  openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, amount: String(Number(e.amount)), name: e.label });
+};
+ACT.deleteEntry = async () => {
+  if (!confirm('Delete this entry? · यह एंट्री हटाएँ?')) return;
+  const { error } = await sb.from('entries').delete().eq('id', S.sheet.editId);
+  if (error) return fail(error);
+  closeSheet(); render();
+};
+function handleText(text, source = 'text') {
+  const { amount, name } = parseText(text);
+  if (!name && !amount) return;
+  const it = matchItem(name, S.route.outletId);
+  if (it) { startEntry(it, amount ? String(amount) : ''); S.sheet.source = source; }
+  else ACT.newItem(null, null, name.charAt(0).toUpperCase() + name.slice(1), amount ? String(amount) : '');
+  $('#freetext') && ($('#freetext').value = '');
+  S.draft = '';
+  const b = $('#micbtn'); if (b) b.innerHTML = ICON.mic;
+}
+let recog = null;
+ACT.micOrSend = () => {
+  const text = ($('#freetext')?.value || '').trim();
+  if (text) return handleText(text, 'text');
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('#freetext')?.focus(); return toast('Use the 🎤 on your keyboard to speak · कीबोर्ड का माइक दबाएँ', 3500); }
+  if (S.recording && recog) { recog.stop(); return; }
+  recog = new SR(); recog.lang = 'hi-IN'; recog.interimResults = false; recog.maxAlternatives = 1;
+  recog.onresult = (e) => { const t = e.results[0][0].transcript; toast('“' + t + '”'); handleText(t, 'voice'); };
+  recog.onerror = (e) => toast(e.error === 'not-allowed' ? 'Allow microphone · माइक की अनुमति दें' : 'Could not hear · फिर बोलें');
+  recog.onend = () => { S.recording = false; $('#micbtn')?.classList.remove('rec'); };
+  S.recording = true; $('#micbtn')?.classList.add('rec'); toast('Speak now · अब बोलें', 1500);
+  recog.start();
+};
+ACT.closeDay = async () => {
+  const { data, error } = await sb.from('day_summary').select('*').eq('id', S.route.dayId).single();
+  if (error) return fail(error);
+  if (!data.entry_count) return toast('No entries yet · अभी कोई एंट्री नहीं');
+  if (obGet().some((e) => e.day_id === S.route.dayId)) return toast('Some entries are waiting for internet ⏳');
+  openSheet({ type: 'closeDay', d: { ...data, cash_net: Number(data.cash_net) } });
+};
+ACT.confirmClose = async (el) => {
+  el.disabled = true;
+  const { error } = await sb.rpc('submit_day', { p_day: S.route.dayId });
+  if (error) { el.disabled = false; return fail(error); }
+  closeSheet(); toast('Sent to manager ✓ · मैनेजर को भेज दिया'); render();
+};
+ACT.staffMenu = () => openSheet({
+  type: 'form', title: S.profile.name || 'Menu', fields: [], saveLabel: 'Turn on alerts · अलर्ट चालू करें',
+  hint: `DayClose v${APP_VERSION} · ${S.profile.login_id}`,
+  onSave: async () => { await ACT.enableAlerts(); },
+  onDelete: async () => { closeSheet(); ACT.signOut(); }, deleteLabel: 'Logout',
+});
+
+// ---- admin home / match
+ACT.homeDay = (el) => { const d = addDays(S.route.date || todayIST(), Number(el.dataset.n)); if (d <= todayIST()) go('home', { date: d }, true); };
+ACT.openOutlet = async (el) => {
+  const { data, error } = await sb.rpc('open_day', { p_outlet: el.dataset.id, p_date: S.route.date || todayIST() });
+  if (error) return fail(error);
+  const o = outletById(el.dataset.id);
+  if (!o.staff_entry && data.status === 'open') go('chat', { outletId: o.id, date: data.date, dayId: data.id });
+  else go('match', { dayId: data.id });
+};
+ACT.openMatch = (el) => go('match', { dayId: el.dataset.day });
+ACT.openDay = (el) => go('match', { dayId: el.dataset.day });
+ACT.openChat = (el) => openChat(el.dataset.outlet, el.dataset.date);
+ACT.doMatch = async (el) => {
+  const v = $('#pp').value;
+  if (v === '') return toast('Enter Petpooja sales');
+  el.disabled = true;
+  const { error } = await sb.rpc('match_day', { p_day: el.dataset.day, p_petpooja: num(v) });
+  el.disabled = false;
+  if (error) return fail(error);
+  toast('Result sent to outlet ✓'); refresh();
+};
+ACT.editOpening = (el) => openSheet({
+  type: 'form', title: 'Opening cash', fields: [{ key: 'amt', label: 'Opening cash (₹)', type: 'number', value: Number(el.dataset.v), money: true, autofocus: true }],
+  hint: 'Normally this is yesterday\'s closing cash. Change it only for the first day or a correction.',
+  onSave: async (v) => { const { error } = await sb.rpc('set_opening', { p_day: el.dataset.day, p_amount: v.amt || 0 }); if (error) throw error; },
+});
+ACT.lock = (el) => {
+  const diff = Number(el.dataset.diff);
+  if (!diff) return doLock(el.dataset.day, null);
+  openSheet({ type: 'form', title: `Accept ${diffText(diff)}?`, fields: [{ key: 'note', label: 'Reason / note (optional)', value: '', autofocus: true }],
+    hint: 'The difference stays recorded in reports.', saveLabel: 'Accept & lock',
+    onSave: async (v) => doLock(el.dataset.day, v.note || null, true) });
+};
+async function doLock(day, note, fromSheet) {
+  const { error } = await sb.rpc('lock_day', { p_day: day, p_note: note });
+  if (error) { if (fromSheet) throw error; return fail(error); }
+  if (!fromSheet) { toast('Day locked ✓'); refresh(); }
+}
+ACT.unlock = async (el) => { const { error } = await sb.rpc('unlock_day', { p_day: el.dataset.day }); if (error) return fail(error); refresh(); };
+
+// ---- reports
+ACT.runReport = () => go('history', { from: $('#r_from').value, to: $('#r_to').value, outlet: $('#r_outlet').value }, true);
+function downloadCSV(name, rows) {
+  const csv = rows.map((r) => r.map((c) => { const s = String(c ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n');
+  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+ACT.csvDays = () => {
+  const R = S._report; if (!R) return;
+  downloadCSV(`DayClose_days_${R.from}_to_${R.to}.csv`, [
+    ['Date', 'Outlet', 'Status', 'Opening cash', 'Cash in hand', 'Cash expenses', 'Online', 'Aggregator', 'Cancelled', 'Complimentary', 'Wallet expenses', 'Should be (Petpooja)', 'Petpooja', 'Difference (+short/-excess)', 'Closing cash', 'Note'],
+    ...R.days.map((d) => [d.date, d.outlet_name, d.status, d.opening_cash, d.cash_net, d.cash_expenses, d.online, d.aggregator, d.cancelled, d.complimentary, d.wallet_expenses, d.expected_sales, d.petpooja_sales, d.difference, d.closing_cash, d.note]),
+  ]);
+};
+ACT.csvEntries = () => {
+  const R = S._report; if (!R) return;
+  downloadCSV(`DayClose_entries_${R.from}_to_${R.to}.csv`, [
+    ['Date', 'Outlet', 'Type', 'Sub-type', 'Paid by', 'Group', 'Category', 'Description', 'Amount'],
+    ...R.entries.sort((a, b) => a.date.localeCompare(b.date)).map((e) => { const c = catById(e.category_id); return [e.date, outletById(e.outlet_id)?.name, e.kind, e.sub, e.mode, c?.grp, c?.name, e.label, e.amount]; }),
+  ]);
+};
+
+// ---- wallet
+ACT.topup = (el) => openSheet({
+  type: 'form', title: `Wallet · ${outletById(el.dataset.id).name}`,
+  fields: [
+    { key: 'amt', label: 'Amount issued (₹)  — use minus (−) to take back', type: 'number', money: true, autofocus: true },
+    { key: 'date', label: 'Date', type: 'date', value: todayIST() },
+    { key: 'note', label: 'Note (optional)' },
+  ],
+  saveLabel: 'Issue money',
+  onSave: async (v) => {
+    if (!v.amt) throw new Error('Enter amount');
+    const { error } = await sb.from('wallet_txns').insert({ outlet_id: el.dataset.id, amount: v.amt, date: v.date || todayIST(), note: v.note || null });
+    if (error) throw error;
+  },
+});
+
+// ---- settings
+ACT.setTab = (el) => go('settings', { tab: el.dataset.tab }, true);
+ACT.editItemCfg = (el) => {
+  const it = S.items.find((i) => i.id === el.dataset.id) || { kind: 'expense', default_mode: 'cash', sort: 50, active: true, keywords: [] };
+  openSheet({
+    type: 'form', title: it.id ? 'Edit button' : 'New button',
+    fields: [
+      { key: 'label', label: 'Name (English)', value: it.label, autofocus: !it.id },
+      { key: 'label_hi', label: 'Name (Hindi)', value: it.label_hi },
+      { key: 'kind', label: 'Type', type: 'select', options: KIND_OPTS, value: it.kind },
+      { key: 'sub', label: 'Sale / adjustment type', type: 'select', options: SUB_OPTS, value: it.sub || '' },
+      { key: 'category_id', label: 'Category', type: 'select', options: catOpts(), value: it.category_id },
+      { key: 'default_mode', label: 'Usually paid by', type: 'select', options: MODE_OPTS, value: it.default_mode },
+      { key: 'outlet_id', label: 'Show at', type: 'select', options: outletOpts('All outlets'), value: it.outlet_id || '' },
+      { key: 'keywords', label: 'Words staff may type (comma separated)', value: (it.keywords || []).join(', ') },
+      { key: 'sort', label: 'Order (small = first)', type: 'number', value: it.sort },
+      { key: 'active', label: 'Show this button', type: 'check', value: it.active },
+    ],
+    onSave: async (v) => {
+      if (!v.label) throw new Error('Name needed');
+      const row = { ...v, sub: v.sub || null, category_id: v.category_id || null, outlet_id: v.outlet_id || null, sort: v.sort ?? 50,
+        keywords: v.keywords.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean) };
+      const { error } = it.id ? await sb.from('quick_items').update(row).eq('id', it.id) : await sb.from('quick_items').insert(row);
+      if (error) throw error; await loadRef();
+    },
+    onDelete: it.id ? async () => { const { error } = await sb.from('quick_items').update({ active: false }).eq('id', it.id); if (error) throw error; await loadRef(); } : null,
+    deleteLabel: 'Hide button',
+  });
+};
+ACT.editCatCfg = (el) => {
+  const c = S.cats.find((x) => x.id === el.dataset.id) || { kind: 'expense', grp: 'Other', sort: 100, active: true, keywords: [] };
+  const groups = [...new Set(S.cats.map((x) => x.grp))];
+  openSheet({
+    type: 'form', title: c.id ? 'Edit category' : 'New category',
+    fields: [
+      { key: 'name', label: 'Name', value: c.name, autofocus: !c.id },
+      { key: 'name_hi', label: 'Hindi name', value: c.name_hi },
+      { key: 'grp', label: `P&L group (e.g. ${groups.slice(0, 4).join(', ')})`, value: c.grp },
+      { key: 'kind', label: 'Type', type: 'select', options: KIND_OPTS, value: c.kind },
+      { key: 'keywords', label: 'Words that suggest this category (comma separated)', value: (c.keywords || []).join(', ') },
+      { key: 'sort', label: 'Order', type: 'number', value: c.sort },
+      { key: 'active', label: 'Active', type: 'check', value: c.active },
+    ],
+    onSave: async (v) => {
+      if (!v.name) throw new Error('Name needed');
+      const row = { ...v, grp: v.grp || 'Other', sort: v.sort ?? 100, keywords: v.keywords.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean) };
+      const { error } = c.id ? await sb.from('categories').update(row).eq('id', c.id) : await sb.from('categories').insert(row);
+      if (error) throw error; await loadRef();
+    },
+  });
+};
+ACT.editPartyCfg = (el) => {
+  const p = S.parties.find((x) => x.id === el.dataset.id) || { default_mode: 'cash', active: true };
+  openSheet({
+    type: 'form', title: p.id ? 'Edit party' : 'New party / supplier',
+    fields: [
+      { key: 'name', label: 'Party name', value: p.name, autofocus: !p.id },
+      { key: 'category_id', label: 'Category', type: 'select', options: catOpts('expense'), value: p.category_id },
+      { key: 'default_mode', label: 'Usually paid by', type: 'select', options: [['cash', 'Cash'], ['wallet', 'Wallet']], value: p.default_mode },
+      { key: 'phone', label: 'Phone (optional)', type: 'tel', value: p.phone },
+      { key: 'active', label: 'Active', type: 'check', value: p.active },
+      ...(p.id ? [] : [{ key: 'button', label: 'Also add a quick button for staff', type: 'check', value: true }]),
+    ],
+    onSave: async (v) => {
+      if (!v.name) throw new Error('Name needed');
+      const { button, ...row } = v; row.category_id = row.category_id || null; row.phone = row.phone || null;
+      if (p.id) { const { error } = await sb.from('parties').update(row).eq('id', p.id); if (error) throw error; }
+      else {
+        const { data, error } = await sb.from('parties').insert(row).select().single(); if (error) throw error;
+        if (button) { const { error: e2 } = await sb.from('quick_items').insert({ label: data.name, kind: 'expense', category_id: data.category_id, party_id: data.id, default_mode: data.default_mode, keywords: [data.name.toLowerCase().split(' ')[0]], sort: 30 }); if (e2) throw e2; }
+      }
+      await loadRef();
+    },
+  });
+};
+const ROLE_OPTS = () => S.profile.role === 'owner'
+  ? [['staff', 'Staff (one outlet)'], ['manager', 'Central manager / accountant'], ['owner', 'Owner / partner'], ['pending', 'Blocked / pending']]
+  : [['staff', 'Staff (one outlet)'], ['pending', 'Blocked / pending']];
+const staffOutletOpts = () => S.outlets.filter((o) => o.kind === 'outlet').map((o) => [o.id, o.name]);
+ACT.addPerson = () => openSheet({
+  type: 'form', title: 'Add staff login',
+  fields: [
+    { key: 'name', label: 'Name', autofocus: true },
+    { key: 'login', label: 'Login ID (e.g. camp1)', placeholder: 'camp1' },
+    { key: 'pin', label: 'PIN (6 digits)', type: 'tel' },
+    { key: 'role', label: 'Role', type: 'select', options: ROLE_OPTS(), value: 'staff' },
+    { key: 'outlet', label: 'Outlet (for staff)', type: 'select', options: staffOutletOpts() },
+  ],
+  hint: 'Give the staff member their Login ID and PIN. They log in once; the phone remembers.',
+  saveLabel: 'Create login',
+  onSave: async (v) => {
+    if (!v.name || !v.login || !/^\d{6,}$/.test(v.pin)) throw new Error('Name, login ID and a 6-digit PIN are needed');
+    const tmp = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'dayclose-tmp' } });
+    const { data, error } = await tmp.auth.signUp({ email: toEmail(v.login), password: v.pin, options: { data: { name: v.name } } });
+    if (error) throw error;
+    if (!data.user || (data.user.identities && !data.user.identities.length)) throw new Error('This login ID already exists');
+    const { error: e2 } = await sb.rpc('set_profile', { p_user: data.user.id, p_name: v.name, p_role: v.role, p_outlet: v.outlet || null });
+    if (e2) throw e2;
+    toast(`Login created: ${v.login} / ${v.pin}`, 5000);
+  },
+});
+ACT.editPerson = (el) => {
+  const p = S.people.find((x) => x.user_id === el.dataset.id);
+  openSheet({
+    type: 'form', title: p.name || p.login_id,
+    fields: [
+      { key: 'name', label: 'Name', value: p.name },
+      { key: 'role', label: 'Role', type: 'select', options: ROLE_OPTS(), value: p.role },
+      { key: 'outlet', label: 'Outlet (for staff)', type: 'select', options: staffOutletOpts(), value: p.outlet_id },
+    ],
+    hint: `Login ID: ${p.login_id}. To change a forgotten PIN, delete the user in Supabase → Authentication and create the login again.`,
+    onSave: async (v) => { const { error } = await sb.rpc('set_profile', { p_user: p.user_id, p_name: v.name, p_role: v.role, p_outlet: v.outlet || null }); if (error) throw error; },
+  });
+};
+ACT.enableAlerts = async () => {
+  if (typeof Notification === 'undefined') return toast('Alerts not supported on this device');
+  const p = await Notification.requestPermission();
+  toast(p === 'granted' ? 'Alerts on ✓' : 'Alerts blocked — allow notifications in phone settings');
+  if (S.route.name === 'settings') refresh();
+};
+ACT.checkUpdate = async () => {
+  const reg = await navigator.serviceWorker?.getRegistration();
+  if (reg) await reg.update();
+  toast('Updating…'); setTimeout(() => location.reload(), 800);
+};
+
+ACT.formSave = async (el) => {
+  el.disabled = true;
+  try { await S.sheet.onSave(readForm()); closeSheet(); refresh(); toast('Saved ✓'); }
+  catch (e) { el.disabled = false; fail(e); }
+};
+ACT.formDelete = async (el) => {
+  el.disabled = true;
+  try { await S.sheet.onDelete(); closeSheet(); refresh(); }
+  catch (e) { el.disabled = false; fail(e); }
+};
+
+// ---- change handlers (selects / checkboxes)
+const CHG = {};
+CHG.setCat = async (el) => {
+  const { error } = await sb.from('entries').update({ category_id: el.value, needs_review: false }).eq('id', el.dataset.id);
+  if (error) return fail(error);
+  toast('Category saved ✓');
+};
+CHG.setComp = async (el) => {
+  const { error } = await sb.from('settings').update({ comp_in_petpooja: el.checked }).eq('id', 1);
+  if (error) return fail(error);
+  S.settings.comp_in_petpooja = el.checked; toast('Saved ✓');
+};
+
+// ---------------------------------------------------------------- events
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const fn = ACT[el.dataset.act];
+  if (fn) { ev.preventDefault(); Promise.resolve(fn(el, ev)).catch(fail); }
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target.closest('[data-change]');
+  if (el && CHG[el.dataset.change]) CHG[el.dataset.change](el);
+  const m = ev.target.closest('[data-model]');
+  if (m && S.sheet) S.sheet[m.dataset.model] = m.value;
+});
+document.addEventListener('input', (ev) => {
+  const m = ev.target.closest('[data-model]');
+  if (m && S.sheet) {
+    S.sheet[m.dataset.model] = m.value;
+    if (m.dataset.model === 'name' && $('#catchips')) { if (S.sheet.catId !== 'ASK') S.sheet.catId = null; $('#catchips').innerHTML = catChipsHtml(S.sheet); }
+  }
+  if (ev.target.id === 'freetext') {
+    const had = S.draft.trim(); S.draft = ev.target.value;
+    if (!!had !== !!S.draft.trim()) { const b = $('#micbtn'); if (b) b.innerHTML = S.draft.trim() ? ICON.send : ICON.mic; }
+  }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter') return;
+  if (ev.target.id === 'freetext') { ev.preventDefault(); handleText(ev.target.value, 'text'); }
+  else if (ev.target.id === 'lg_pin') { ev.preventDefault(); (S.route.signup ? ACT.doSignup : ACT.doLogin)(); }
+  else if (ev.target.id === 'sh_amt') { ev.preventDefault(); $('[data-act="saveEntry"]')?.click(); }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.profile && S.profile.role !== 'pending') { flushOutbox(); if (S.route.name === 'chat' && S.route.date !== todayIST() && S.profile.role === 'staff') openChat(S.profile.outlet_id, todayIST(), true); else refresh(); }
+});
+
+// ---------------------------------------------------------------- start
+async function openChat(outletId, date, replace = false) {
+  const { data, error } = await sb.rpc('open_day', { p_outlet: outletId, p_date: date });
+  if (error) return fail(error);
+  go('chat', { outletId, date, dayId: data.id }, replace);
+}
+async function afterLogin() {
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) return go('login', {}, true);
+  S.user = user;
+  const { data: p, error } = await sb.from('profiles').select('*').eq('user_id', user.id).maybeSingle();
+  if (error) return fail(error);
+  S.profile = p;
+  if (!p || p.role === 'pending' || (p.role === 'staff' && !p.outlet_id)) return go('pending', {}, true);
+  await loadRef();
+  subscribe();
+  flushOutbox();
+  if (p.role === 'staff') return openChat(p.outlet_id, todayIST(), true);
+  go('home', { date: todayIST() }, true);
+}
+async function boot() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+  }
+  if (CONFIG.SUPABASE_URL.includes('YOUR-PROJECT')) {
+    $('#app').innerHTML = '<div class="login"><div class="logo">DayClose</div><div class="banner b-short">Open config.js and add your Supabase URL and key.</div></div>';
+    return;
+  }
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return go('login', {}, true);
+    await afterLogin();
+  } catch (e) { fail(e); go('login', {}, true); }
+}
+boot();

@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -642,14 +642,17 @@ SHEETS.entry = (s) => {
       <input class="in" id="sh_name" data-model="name" value="${esc(s.name || '')}" placeholder="Type name · नाम लिखें" ${s.name ? '' : 'autofocus'}>
       <div class="f">Which category? · कौन सी श्रेणी?</div>
       <div class="catchips" id="catchips">${catChipsHtml(s)}</div>` : ''}
-    <label class="f" for="sh_amt">Amount · रकम (₹)</label>
-    <input class="in money" id="sh_amt" data-model="amount" type="number" inputmode="decimal" value="${esc(s.amount || '')}" placeholder="0" ${isNew && !s.name ? '' : 'autofocus'}>
     ${isExp ? `<div class="seg">
       <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Today's cash<small>आज के कैश से</small></button>
       <button class="${s.mode === 'reserve' ? 'on r' : ''}" data-act="setMode" data-m="reserve">Reserve cash<small>पीछे के कैश से</small></button>
       <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet<small>वॉलेट से</small></button>
     </div>
     <div class="small muted" style="margin-top:4px">${s.mode === 'reserve' ? 'Old saved cash (e.g. boneless chicken, Anmol Traders) — not counted in today\'s sales match · आज की बिक्री में नहीं गिना जाएगा' : s.mode === 'wallet' ? 'Paid from the wallet — not counted in today\'s sales match' : 'Paid from today\'s sale cash — counted in the sales match'}</div>` : ''}
+    <label class="f" for="sh_amt">Amount · रकम (₹)</label>
+    <div class="amtrow">
+      <input class="in money" id="sh_amt" data-model="amount" type="number" inputmode="decimal" enterkeyhint="done" value="${esc(s.amount || '')}" placeholder="0" ${isNew && !s.name ? '' : 'autofocus'}>
+      <button class="btn amtgo" data-act="saveEntry" aria-label="Save">${s.editId ? 'Save' : 'Add'}<small>${s.editId ? 'सेव' : 'जोड़ें'}</small></button>
+    </div>
     ${isExp && s.mode === 'wallet' ? proofSectionHtml(s) : ''}
     ${isExp && (CONFIG.BILL_SCAN || s.hasBill) ? billSectionHtml(s) : ''}
     ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
@@ -1875,7 +1878,7 @@ document.addEventListener('keydown', (ev) => {
   }
   if (ev.target.id === 'freetext') { ev.preventDefault(); handleText(ev.target.value, 'text'); }
   else if (ev.target.id === 'lg_pin') { ev.preventDefault(); (S.route.signup ? ACT.doSignup : ACT.doLogin)(); }
-  else if (ev.target.id === 'sh_amt') { ev.preventDefault(); $('[data-act="saveEntry"]')?.click(); }
+  else if (ev.target.id === 'sh_amt') { ev.preventDefault(); ev.target.blur(); $('[data-act="saveEntry"]')?.click(); }
 });
 document.addEventListener('visibilitychange', () => {
   if (S.picking) return;  // coming back from camera/gallery: don't refresh

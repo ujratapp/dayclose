@@ -112,7 +112,7 @@ a{color:var(--teal)}
 
 /* ---------- sheet ---------- */
 .sheet-bg{position:fixed;inset:0;background:rgba(14,21,18,.45);display:flex;flex-direction:column;justify-content:flex-end;z-index:50}
-.sheet{background:#fff;border-radius:22px 22px 0 0;padding:20px 20px calc(22px + var(--safe-b));display:flex;flex-direction:column;gap:12px;max-height:92vh;overflow-y:auto;width:100%;max-width:760px;margin:0 auto}
+.sheet{background:#fff;border-radius:22px 22px 0 0;padding:20px 20px calc(22px + var(--safe-b));display:flex;flex-direction:column;gap:12px;max-height:92vh;max-height:92dvh;overflow-y:auto;width:100%;max-width:760px;margin:0 auto}
 .sheet-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .sheet-head .t{font-weight:700;font-size:18px}
 .close{width:44px;height:44px;border:0;background:var(--soft);border-radius:22px;font-size:20px;flex:0 0 auto}
@@ -205,3 +205,8 @@ tfoot td{font-weight:700}
 .seg button{height:auto;min-height:56px;padding:6px 4px;font-size:14px;line-height:1.2}
 .seg button.on.r{border-color:#7A5A00;background:#F1EEE6;color:#5C4700}
 .tag.reserve{color:#7A5A00}
+
+.amtrow{display:flex;gap:8px;align-items:stretch}
+.amtrow .in.money{flex:1;min-width:0}
+.btn.amtgo{width:auto;min-width:92px;height:66px;padding:0 14px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;font-size:17px}
+.btn.amtgo small{font-size:11px;font-weight:500;opacity:.85}

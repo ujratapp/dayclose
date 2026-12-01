@@ -144,7 +144,14 @@ Deno.serve(async (req) => {
       ? itemsTotal + (Number(bill.tax) || 0) - (Number(bill.discount) || 0)
       : itemsTotal;
     const tolerance = Math.max(2, Math.abs(Number(compareTo) || 0) * 0.01);
-    const addsUp = compareTo == null || !items.length ? null : Math.abs(expected - Number(compareTo)) <= tolerance;
+    const itemsOk = compareTo == null || !items.length ? null : Math.abs(expected - Number(compareTo)) <= tolerance;
+    // Also the final total must agree with sub-total + tax − discount (handwritten totals are often misread)
+    let totalOk: boolean | null = null;
+    if (bill.subtotal != null && bill.total != null) {
+      const want = Number(bill.subtotal) + (Number(bill.tax) || 0) - (Number(bill.discount) || 0);
+      totalOk = Math.abs(want - Number(bill.total)) <= Math.max(2, Math.abs(Number(bill.total)) * 0.01);
+    }
+    const addsUp = itemsOk === false || totalOk === false ? false : (itemsOk ?? totalOk);
     if (bill.usable && !items.length && bill.total == null) { bill.usable = false; bill.problem = bill.problem || 'other'; bill.problem_detail = bill.problem_detail || 'No items or total found'; }
 
     return json({ ...bill, items, items_total: itemsTotal, adds_up: addsUp, model });

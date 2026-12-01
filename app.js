@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.3';
+const APP_VERSION = '1.3.4';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -661,8 +661,9 @@ function billPhotoButtons(label) {
   <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden">
   <input type="file" accept="image/*" id="billgal" class="hidden">`;
 }
-function billCardHtml(b, enteredAmount) {
+function billCardHtml(b, enteredAmount, pick) {
   const total = Number(b.total ?? b.items_total ?? 0);
+  const fromItems = Math.round((Number(b.items_total) || 0) + (b.subtotal == null ? (Number(b.tax) || 0) - (Number(b.discount) || 0) : 0));
   const items = b.items || [];
   const sub = [b.bill_no ? 'Bill ' + b.bill_no : '', b.bill_date || ''].filter(Boolean).join(' · ');
   const amtWarn = enteredAmount && total && Math.abs(num(enteredAmount) - total) > 1;
@@ -673,7 +674,8 @@ function billCardHtml(b, enteredAmount) {
     </tbody></table></div>` : ''}
     ${Number(b.tax) ? `<div class="row"><span class="l">Tax / GST</span><span>${inr(b.tax)}</span></div>` : ''}
     ${Number(b.discount) ? `<div class="row"><span class="l">Discount</span><span>−${inr(b.discount)}</span></div>` : ''}
-    ${b.adds_up === false ? `<div class="banner b-short">Items add up to ${inr(b.items_total)} but the bill says ${inr(b.subtotal ?? b.total)} — check or retake · जोड़ मेल नहीं खा रहा</div>`
+    ${b.adds_up === false ? `<div class="banner b-short">Items add up to ${inr(b.items_total)} but the bill says ${inr(b.subtotal ?? b.total)} — which is right? · कौन सा सही है?</div>
+      ${pick ? `<div class="seg"><button data-act="${pick.act}" data-v="${fromItems}" ${pick.attr || ''}>Use ${inr(fromItems)} (items)</button><button data-act="${pick.act}" data-v="${total}" ${pick.attr || ''}>Use ${inr(total)} (bill total)</button></div>` : ''}`
       : b.adds_up ? `<div class="small" style="color:var(--teal-d);font-weight:600">✓ Items match the bill total</div>` : ''}
     ${b.confidence === 'low' ? `<div class="banner b-note">Some numbers were hard to read — please check them.</div>` : ''}
     ${amtWarn ? `<div class="banner b-note">Bill total ${inr(total)} · amount entered ${inr(enteredAmount)}</div>` : ''}
@@ -683,7 +685,7 @@ function billCardHtml(b, enteredAmount) {
 function billSectionHtml(s) {
   if (s.billBusy) return `<div class="billcard reading"><div class="spin"></div>Reading bill… · बिल पढ़ रहे हैं</div>`;
   if (s.billErr) return `<div class="banner b-short">${esc(s.billErr)}</div>${billPhotoButtons('Retake · फिर से फोटो')}`;
-  if (s.bill) return billCardHtml(s.bill, s.amount) + `<div class="btnrow"><button class="btn ghost sm" data-act="billPick" data-src="billcam">Retake · फिर से</button><button class="btn ghost sm" data-act="billRemove">Remove bill</button></div>
+  if (s.bill) return billCardHtml(s.bill, s.amount, s.bill.adds_up === false ? { act: 'billUseTotal' } : null) + `<div class="btnrow"><button class="btn ghost sm" data-act="billPick" data-src="billcam">Retake · फिर से</button><button class="btn ghost sm" data-act="billRemove">Remove bill</button></div>
     <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden"><input type="file" accept="image/*" id="billgal" class="hidden">`;
   if (s.hasBill) return `<button class="btn ghost" data-act="viewBill" data-entry="${s.editId}">🧾 View bill · बिल देखें</button>`;
   return billPhotoButtons();
@@ -747,6 +749,7 @@ async function attachBill(entry, s) {
   const rows = (b.items || []).map((i, k) => ({ bill_id: bill.id, outlet_id: entry.outlet_id, date: entry.date, party_name: b.party_name || null,
     name: String(i.name).slice(0, 200), qty: numOrNull(i.qty), unit: i.unit || null, rate: numOrNull(i.rate), amount: numOrNull(i.amount), sort: k }));
   if (rows.length) { const { error: e2 } = await sb.from('bill_items').insert(rows); if (e2) throw e2; }
+  return bill.id;
 }
 async function insertEntryWithBill(row, s) {
   if (!navigator.onLine) throw new Error('Bill photo needs internet · बिल के लिए इंटरनेट चाहिए');
@@ -757,7 +760,8 @@ async function insertEntryWithBill(row, s) {
   catch (e) { console.error(e); toast('Entry saved, but the bill photo could not be saved: ' + (e.message || e), 5000); }
 }
 SHEETS.billView = (s) => `<div class="sheet-head"><div class="t">Bill · बिल</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
-  ${billCardHtml({ ...s.bill, items: s.items }, null)}
+  ${billCardHtml({ ...s.bill, items: s.items }, null, s.bill.adds_up === false ? { act: 'viewUseTotal' } : null)}
+  <button class="btn ghost" data-act="billFix" data-id="${s.bill.id}">✎ Fix items · सुधारें</button>
   ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener"><img src="${esc(s.url)}" alt="Bill photo" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>` : '<div class="muted small">Photo not available</div>'}`;
 
 const catText = (s) => [s.name || '', ...((s.bill?.items || []).map((i) => i.name))].join(' ');
@@ -932,6 +936,11 @@ ACT.billPick = async (el) => {
   const files = await pickPhotos({ camera: src.endsWith('cam'), multiple: src === 'scangal' });
   if (!files.length) return;
   if (src.startsWith('scan')) scanFiles(files); else processBill(files[0]);
+};
+ACT.billUseTotal = (el) => {
+  const v = Number(el.dataset.v); const b = S.sheet.bill;
+  b.total = v; if (b.subtotal != null && Math.abs(v - b.items_total) <= 2) b.subtotal = v; b.adds_up = true;
+  S.sheet.amount = String(v); renderSheet(); toast('Amount set to ' + inr(v));
 };
 ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billErr: null }); renderSheet(); };
 ACT.viewBill = async (el) => {
@@ -1607,13 +1616,19 @@ VIEWS.scan = async () => {
         <div style="display:flex;justify-content:space-between;gap:8px"><b>Photo ${jobs.length - i}</b><span class="small muted">${esc(j.fileName || '')}</span></div>
         ${j.state === 'reading' ? `<div class="billcard reading"><div class="spin"></div>Reading… · पढ़ रहे हैं</div>` : ''}
         ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="seg"><button data-act="billPick" data-src="scancam">📷 Retake</button></div>` : ''}
-        ${j.state === 'saved' ? billCardHtml(j.bill, null) + `<div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items${isAdmin() ? ' added to the price list' : ' · बिल सेव हो गया'}</div>` : ''}
+        ${j.state === 'saved' ? billCardHtml(j.bill, null, j.bill.adds_up === false ? { act: 'scanUseTotal', attr: `data-i="${i}"` } : null) + `<button class="btn ghost sm" data-act="billFix" data-id="${j.billId}" data-i="${i}">✎ Fix items · सुधारें</button><div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items${isAdmin() ? ' added to the price list' : ' · बिल सेव हो गया'}</div>` : ''}
       </div>`).join('')}
     </div>
   </div>`;
 };
 ACT.openScan = () => go('scan');
 ACT.staffScan = () => { S.scanOutlet = S.profile.outlet_id; if (S.sheet) { closeSheet(true); go('scan', {}, false, true); } else go('scan'); };
+ACT.scanUseTotal = async (el) => {
+  const j = S.scanJobs[Number(el.dataset.i)]; const v = Number(el.dataset.v);
+  const { error } = await sb.from('bills').update({ total: v, adds_up: true }).eq('id', j.billId);
+  if (error) return fail(error);
+  j.bill.total = v; j.bill.adds_up = true; toast('Total saved: ' + inr(v)); render();
+};
 CHG.scanOutlet = (el) => { S.scanOutlet = el.value; };
 async function scanFiles(files) {
   const outletId = S.scanOutlet || S.outlets.find((o) => o.kind === 'outlet')?.id;
@@ -1628,12 +1643,66 @@ async function scanFiles(files) {
       if (data?.error) throw new Error(data.error);
       if (!data.usable) throw new Error((BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + '. Please retake.');
       if (!data.items?.length) throw new Error('No item lines with prices found on this bill.');
-      await attachBill({ id: null, outlet_id: outletId, date: validDate(data.bill_date) || todayIST() }, { bill: data, billBlob: blob, partyId: null });
-      Object.assign(job, { state: 'saved', bill: data });
+      const billId = await attachBill({ id: null, outlet_id: outletId, date: validDate(data.bill_date) || todayIST() }, { bill: data, billBlob: blob, partyId: null });
+      Object.assign(job, { state: 'saved', bill: data, billId });
     } catch (e) { Object.assign(job, { state: 'error', msg: isNetErr(e) ? 'No internet · इंटरनेट नहीं है' : e.message }); }
     if (S.route.name === 'scan') render();
   }
 }
+
+// ---------- correct a scanned bill ----------
+SHEETS.billFix = (s) => `<div class="sheet-head"><div class="t">Fix bill · ${esc(s.bill.party_name || '')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  <div class="small muted">Change what was read wrong. Rates also update the price list.</div>
+  ${s.items.map((it, k) => `<div class="card" style="padding:10px;display:flex;flex-direction:column;gap:6px">
+    <input class="in" style="height:44px;font-size:15px" id="fx_n_${k}" value="${esc(it.name)}" aria-label="Item name">
+    <div style="display:flex;gap:6px;align-items:center">
+      <input class="in" style="height:44px;font-size:15px" type="number" inputmode="decimal" step="any" id="fx_q_${k}" value="${it.qty ?? ''}" placeholder="Qty" aria-label="Quantity">
+      <input class="in" style="height:44px;font-size:15px;max-width:80px" id="fx_u_${k}" value="${esc(it.unit || '')}" placeholder="Unit" aria-label="Unit">
+      <input class="in" style="height:44px;font-size:15px" type="number" inputmode="decimal" step="any" id="fx_r_${k}" value="${it.rate ?? ''}" placeholder="Rate" aria-label="Rate">
+    </div></div>`).join('')}
+  <label class="f" for="fx_total">Bill total (₹)</label>
+  <input class="in money" type="number" inputmode="decimal" id="fx_total" value="${s.bill.total ?? ''}">
+  <button class="btn teal" data-act="billFixSave">Save · सेव करें</button>`;
+ACT.billFix = async (el) => {
+  const id = el.dataset.id; if (!id || id === 'undefined') return toast('Bill not saved');
+  const [bq, iq] = await Promise.all([sb.from('bills').select('*').eq('id', id).single(), sb.from('bill_items').select('*').eq('bill_id', id).order('sort')]);
+  if (bq.error) return fail(bq.error); if (iq.error) return fail(iq.error);
+  openSheet({ type: 'billFix', bill: bq.data, items: iq.data, scanIndex: el.dataset.i });
+};
+ACT.billFixSave = async (el) => {
+  const s = S.sheet; el.disabled = true;
+  try {
+    let itemsTotal = 0;
+    for (let k = 0; k < s.items.length; k++) {
+      const it = s.items[k];
+      const name = $('#fx_n_' + k).value.trim() || it.name;
+      const qty = $('#fx_q_' + k).value === '' ? null : num($('#fx_q_' + k).value);
+      const unit = $('#fx_u_' + k).value.trim() || null;
+      const rate = $('#fx_r_' + k).value === '' ? null : num($('#fx_r_' + k).value);
+      const amount = qty != null && rate != null ? Math.round(qty * rate * 100) / 100 : it.amount;
+      itemsTotal += Number(amount) || 0;
+      if (name !== it.name || qty !== (it.qty == null ? null : Number(it.qty)) || unit !== (it.unit || null) || rate !== (it.rate == null ? null : Number(it.rate))) {
+        const { error } = await sb.from('bill_items').update({ name, qty, unit, rate, amount }).eq('id', it.id);
+        if (error) throw error;
+      }
+      Object.assign(it, { name, qty, unit, rate, amount });
+    }
+    const total = $('#fx_total').value === '' ? null : num($('#fx_total').value);
+    const tax = Number(s.bill.tax) || 0, disc = Number(s.bill.discount) || 0;
+    const addsUp = total == null ? null : Math.abs(itemsTotal + tax - disc - total) <= Math.max(2, total * 0.01);
+    const { error } = await sb.from('bills').update({ total, items_total: Math.round(itemsTotal * 100) / 100, adds_up: addsUp }).eq('id', s.bill.id);
+    if (error) throw error;
+    if (s.scanIndex != null && S.scanJobs?.[Number(s.scanIndex)]) Object.assign(S.scanJobs[Number(s.scanIndex)].bill, { items: s.items, total, items_total: itemsTotal, adds_up: addsUp });
+    closeSheet(); toast('Bill corrected ✓'); refresh();
+  } catch (e) { el.disabled = false; fail(e); }
+};
+ACT.viewUseTotal = async (el) => {
+  const v = Number(el.dataset.v), b = S.sheet.bill;
+  const { error } = await sb.from('bills').update({ total: v, adds_up: true }).eq('id', b.id);
+  if (error) return fail(error);
+  b.total = v; b.adds_up = true; renderSheet(); toast('Total saved: ' + inr(v));
+};
+
 
 // ---------------------------------------------------------------- events
 document.addEventListener('click', (ev) => {

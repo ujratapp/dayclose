@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.5';
+const APP_VERSION = '1.3.6';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -72,7 +72,7 @@ window.addEventListener('popstate', () => {
   if (S.stack.length > 1) { S.stack.pop(); S.route = S.stack[S.stack.length - 1]; render(); }
 });
 
-const splashDone = new Promise((r) => setTimeout(r, 1900));
+const splashDone = Promise.resolve();  // no animated title: Android's own start screen is enough
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;

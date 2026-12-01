@@ -15,7 +15,7 @@ a{color:var(--teal)}
 .splash{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#16241E 0%,#0E1512 60%,#070B09 100%);overflow:hidden}
 .splash{transition:opacity .35s ease}.splash.out{opacity:0}
 .splash-in{display:flex;flex-direction:column;align-items:center;gap:14px}
-.splash .brand{width:min(300px,70vw);height:auto;opacity:0;animation:dcBrand 1s .05s cubic-bezier(.2,.7,.2,1) forwards;filter:drop-shadow(0 6px 24px rgba(214,170,40,.35))}
+.splash .brand{width:min(300px,70vw);height:auto;opacity:0;animation:dcBrand 1s .05s cubic-bezier(.2,.7,.2,1) forwards;filter:drop-shadow(0 4px 18px rgba(255,255,255,.12))}
 @keyframes dcBrand{0%{opacity:0;transform:translateY(14px) scale(.94)}100%{opacity:1;transform:none}}
 .splash .title{color:#fff;font-weight:700;font-size:clamp(40px,12vw,72px);letter-spacing:.02em;
   animation:dcTitle 1.6s .45s cubic-bezier(.2,.7,.2,1) both;text-shadow:0 0 28px rgba(15,118,110,.55)}

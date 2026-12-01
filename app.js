@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.5.4';
+const APP_VERSION = '1.5.5';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -379,17 +379,18 @@ VIEWS.home = async (r) => {
   const tiles = outlets.map((o) => {
     const d = byOutlet[o.id];
     let line = '', big = '';
-    if (!d || !d.entry_count) line = o.staff_entry ? 'No entries yet · waiting for staff' : 'You enter this outlet';
+    if (!d || !d.entry_count) line = o.staff_entry ? 'Waiting for staff' : 'You enter this outlet';
     else {
-      line = `${d.entry_count} entries · Petpooja should be ${inr(d.expected_sales)}`;
+      line = `${d.entry_count} entries · should be ${inr(d.expected_sales)}`;
       if (d.difference != null && ['mismatch', 'matched', 'locked'].includes(d.status)) big = diffText(d.difference);
     }
     const col = d?.difference > 0 ? 'var(--short)' : d?.difference < 0 ? 'var(--excess)' : 'var(--teal-d)';
-    return `<button class="tile" data-act="openOutlet" data-id="${o.id}">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="name">${esc(o.name)}</span>${badge(d?.status || 'open')}</div>
-      <div class="sub">${esc(line)}</div>
-      ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : ''}
-      ${d?.status === 'submitted' ? `<div class="banner b-note">Enter Petpooja sales to match</div>` : ''}
+    return `<button class="tile sq" data-act="openOutlet" data-id="${o.id}">
+      <div class="ini">${esc((o.name || '?')[0])}</div>
+      <div class="name">${esc(o.name)}</div>
+      ${badge(d?.status || 'open')}
+      ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
+      ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter Petpooja sales</div>` : ''}
     </button>`;
   }).join('');
   return `<div class="screen wide">
@@ -402,7 +403,7 @@ VIEWS.home = async (r) => {
     </div>
     <div class="body">
       ${reviews ? `<div class="banner b-note">${reviews} new item(s) added by staff — check their category in the outlet's match screen.</div>` : ''}
-      <div class="tiles">${tiles}</div>
+      <div class="tiles sqgrid">${tiles}</div>
     </div>
     ${adminNav('home')}
   </div>`;

@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.3.3';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -688,7 +688,7 @@ function billSectionHtml(s) {
   if (s.hasBill) return `<button class="btn ghost" data-act="viewBill" data-entry="${s.editId}">🧾 View bill · बिल देखें</button>`;
   return billPhotoButtons();
 }
-async function compressImage(file, max = 2000, q = 0.82) {
+async function compressImage(file, max = 1600, q = 0.78) {
   let img;
   try { img = await createImageBitmap(file); }
   catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not open photo')); i.src = URL.createObjectURL(file); }); }

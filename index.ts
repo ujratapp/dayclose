@@ -7,7 +7,7 @@
 //
 // Secrets needed (Supabase → Edge Functions → Secrets):
 //   GEMINI_API_KEY   – from https://aistudio.google.com/apikey
-//   GEMINI_MODEL     – optional, default "gemini-flash-latest"
+//   GEMINI_MODEL     – optional, default "gemini-flash-lite-latest" (fast; use "gemini-flash-latest" for harder bills)
 // =====================================================================
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
@@ -98,10 +98,16 @@ Deno.serve(async (req) => {
 
     const key = Deno.env.get('GEMINI_API_KEY');
     if (!key) return json({ error: 'Bill reader not set up (GEMINI_API_KEY missing)' }, 500);
-    const model = Deno.env.get('GEMINI_MODEL') || 'gemini-flash-latest';
+    const model = Deno.env.get('GEMINI_MODEL') || 'gemini-flash-lite-latest';
 
     // 3. Ask Gemini
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    // Free Supabase plan stops a function after ~150 s, so give Gemini 60 s at most
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60_000);
+    let r: Response;
+    try {
+    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      signal: ctrl.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
@@ -110,6 +116,12 @@ Deno.serve(async (req) => {
         generationConfig: { response_mime_type: 'application/json', response_schema: SCHEMA },
       }),
     });
+    } catch (e) {
+      clearTimeout(timer);
+      if ((e as Error)?.name === 'AbortError') return json({ error: 'Bill reader took too long. Try again, or take a closer photo of just the bill.' }, 504);
+      throw e;
+    }
+    clearTimeout(timer);
     const g = await r.json();
     if (!r.ok) {
       const msg = g?.error?.message || `Gemini error ${r.status}`;

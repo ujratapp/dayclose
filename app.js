@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.6';
+const APP_VERSION = '1.3.7';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -335,7 +335,7 @@ VIEWS.chat = async (r) => {
       const e = x.e, cat = catById(e.category_id);
       bodyHtml += `<button class="bubble ${e.kind} ${e._pending ? 'pending' : ''}" ${e._pending || !editable ? '' : `data-act="editEntry" data-id="${e.id}"`}>
         <div class="lb">${esc(e.label)}</div>
-        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}${billSet.has(e.id) ? ' · 🧾 bill' : ''}</div>` : ''}
+        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}${billSet.has(e.id) ? ' · 🧾 bill' : ''}${e.proof_path ? ' · 📎 proof' : (e.mode === 'wallet' ? ' · <b style="color:var(--short)">no proof</b>' : '')}</div>` : ''}
         <div class="ln"><span class="amt">${inr(e.amount)}</span><span class="tag ${e.mode === 'wallet' ? 'wallet' : ''}">${esc(tagOf(e))} ${e._pending ? '⏳' : '✓'}</span></div>
       </button>`;
     }
@@ -418,6 +418,7 @@ VIEWS.match = async (r) => {
       ${e.kind === 'expense' ? `<select aria-label="Category for ${esc(e.label)}" data-change="setCat" data-id="${e.id}">${expCats.map((c) => `<option value="${c.id}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : `<div class="s">${esc(tagOf(e))}</div>`}
       </div>
       ${billSet.has(e.id) ? `<button class="btn ghost sm" data-act="viewBill" data-entry="${e.id}">🧾 Bill</button>` : ''}
+      ${e.proof_path ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(e.proof_path)}">📎 Proof</button>` : (e.mode === 'wallet' && e.kind === 'expense' ? '<span class="badge st-mismatch">no proof</span>' : '')}
       <div class="a">${inr(e.amount)}</div>
     </div>`).join('')}</div></div>`;
   const diff = d.difference;
@@ -558,7 +559,7 @@ VIEWS.wallet = async () => {
     <div class="body">
       <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
       <div class="card"><h3>Money issued · tap to edit</h3><div class="list">${txq.data.map((t) => `<button class="li" data-act="editWallet" data-id="${t.id}"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
-      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
+      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')} · ${e.proof_path ? '📎 proof' : '<b style="color:var(--short)">no proof</b>'}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
     </div>
     ${adminNav('wallet')}
   </div>`;
@@ -639,6 +640,7 @@ SHEETS.entry = (s) => {
       <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Cash · नकद</button>
       <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet · वॉलेट</button>
     </div>` : ''}
+    ${isExp && s.mode === 'wallet' ? proofSectionHtml(s) : ''}
     ${isExp && (CONFIG.BILL_SCAN || s.hasBill) ? billSectionHtml(s) : ''}
     ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
     <button class="btn" data-act="saveEntry">${s.editId ? 'Save · सेव करें' : 'Add · जोड़ें'}</button>
@@ -872,12 +874,16 @@ ACT.saveEntry = async (el) => {
   const amount = num(s.amount);
   if (!(amount > 0)) return toast('Enter amount · रकम डालें');
   if (s.billBusy) return toast('Wait — reading bill… · बिल पढ़ रहे हैं');
+  const needsProof = s.kind === 'expense' && s.mode === 'wallet' && !s.editId;
+  if (needsProof && !s.proofBlob) return toast('Attach the payment screenshot · पेमेंट का स्क्रीनशॉट जोड़ें', 3500);
   const billTotal = s.bill ? Number(s.bill.total ?? s.bill.items_total ?? 0) : 0;
   if (billTotal && Math.abs(billTotal - amount) > 1 && !confirm(`Bill total is ${inr(billTotal)} but amount is ${inr(amount)}. Save anyway? · फिर भी सेव करें?`)) return;
   el.disabled = true;
   try {
+    if (s.proofBlob) s.proofPathNew = await uploadProof(s.outletId || r.outletId, s.date || r.date, s.proofBlob);
     if (s.editId) {
       const patch = { amount, mode: s.kind === 'expense' ? s.mode : undefined };
+      if (s.proofPathNew) patch.proof_path = s.proofPathNew;
       if (s.kind === 'expense' && s.catId) { patch.category_id = s.catId; patch.needs_review = false; }
       Object.keys(patch).forEach((k) => patch[k] === undefined && delete patch[k]);
       const { data: upd, error } = await sb.from('entries').update(patch).eq('id', s.editId).select('id,outlet_id,date').single();
@@ -898,11 +904,11 @@ ACT.saveEntry = async (el) => {
         if (!error && data) { S.items.push(data); item = data; }
       }
       const row = { day_id: r.dayId, kind: 'expense', mode: s.mode, category_id: catId, quick_item_id: item?.id || null,
-        label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin() };
+        label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin(), proof_path: s.proofPathNew || null };
       await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
     } else {
       const row = { day_id: r.dayId, kind: s.kind, sub: s.sub, mode: s.mode, category_id: s.catId, party_id: s.partyId,
-        quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button' };
+        quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button', proof_path: s.proofPathNew || null };
       await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
     }
     S.draft = '';
@@ -915,7 +921,7 @@ ACT.editEntry = async (el) => {
   if (error) return fail(error);
   let hasBill = false;
   try { const { data: b } = await sb.from('bills').select('id').eq('entry_id', e.id).limit(1); hasBill = !!(b && b.length); } catch {}
-  openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, partyId: e.party_id, amount: String(Number(e.amount)), name: e.label, hasBill });
+  openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, partyId: e.party_id, amount: String(Number(e.amount)), name: e.label, hasBill, proofPath: e.proof_path || null, outletId: e.outlet_id, date: e.date });
 };
 // Photo picker lives outside the screen, so a screen refresh while the gallery/camera is open can't lose the photo
 function pickPhotos({ camera = false, multiple = false } = {}) {
@@ -1711,6 +1717,47 @@ ACT.viewUseTotal = async (el) => {
   if (error) return fail(error);
   b.total = v; b.adds_up = true; renderSheet(); toast('Total saved: ' + inr(v));
 };
+
+
+// ---------- wallet payment screenshot ----------
+function proofSectionHtml(s) {
+  const need = !s.editId && !s.proofBlob;
+  return `<div class="proofbox ${need ? 'need' : ''}">
+    <div class="f">📎 Payment screenshot · पेमेंट का स्क्रीनशॉट ${s.editId ? '' : '<b style="color:var(--short)">*</b>'}</div>
+    ${s.proofUrl ? `<img src="${esc(s.proofUrl)}" alt="Payment screenshot" class="proofimg">` : ''}
+    <div class="btnrow">
+      ${s.proofPath && !s.proofBlob ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(s.proofPath)}">View screenshot</button>` : ''}
+      <button class="btn ${s.proofBlob || s.proofPath ? 'ghost' : 'teal'} sm" data-act="pickProof">${s.proofBlob || s.proofPath ? 'Change' : 'Attach screenshot · जोड़ें'}</button>
+    </div>
+    ${need ? '<div class="small" style="color:var(--short)">Needed for wallet payments · वॉलेट पेमेंट के लिए ज़रूरी</div>' : ''}
+  </div>`;
+}
+ACT.pickProof = async () => {
+  const files = await pickPhotos({ camera: false, multiple: false });
+  if (!files.length || !S.sheet) return;
+  try {
+    const { blob } = await compressImage(files[0], 1400, 0.8);
+    if (S.sheet.proofUrl && S.sheet.proofBlob) URL.revokeObjectURL(S.sheet.proofUrl);
+    Object.assign(S.sheet, { proofBlob: blob, proofUrl: URL.createObjectURL(blob) });
+    renderSheet();
+  } catch (e) { fail(e); }
+};
+async function uploadProof(outletId, date, blob) {
+  if (!navigator.onLine) throw new Error('Screenshot needs internet · स्क्रीनशॉट के लिए इंटरनेट चाहिए');
+  const path = `${outletId}/${date}/proof-${uid()}.jpg`;
+  const up = await sb.storage.from('bills').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+  if (up.error) throw up.error;
+  return path;
+}
+ACT.viewProof = async (el) => {
+  const { data, error } = await sb.storage.from('bills').createSignedUrl(el.dataset.path, 600);
+  if (error) return fail(error);
+  const wasOpen = !!S.sheet;
+  if (wasOpen && S.sheet.type === 'entry') { S.sheet.proofUrl = data.signedUrl; renderSheet(); return; }
+  openSheet({ type: 'proofView', url: data.signedUrl });
+};
+SHEETS.proofView = (s) => `<div class="sheet-head"><div class="t">Payment screenshot</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  <a href="${esc(s.url)}" target="_blank" rel="noopener"><img src="${esc(s.url)}" alt="Payment screenshot" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>`;
 
 
 // ---------------------------------------------------------------- events

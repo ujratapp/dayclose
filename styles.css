@@ -187,3 +187,8 @@ tfoot td{font-weight:700}
 .qtybox{width:96px;height:48px;font-size:18px;font-weight:700;text-align:right;flex:0 0 auto;padding:0 10px}
 .inputbar .btn{flex:1}
 .btn.sm{white-space:nowrap}
+
+/* ---------- payment proof ---------- */
+.proofbox{border:1px dashed #CBD5CF;border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.proofbox.need{border-color:#E8A87C;background:#FFF8F2}
+.proofimg{max-height:180px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:#fff}

@@ -13,6 +13,7 @@ button{cursor:pointer}
 a{color:var(--teal)}
 .hidden{display:none!important}
 .splash{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#16241E 0%,#0E1512 60%,#070B09 100%);overflow:hidden}
+.splash{transition:opacity .35s ease}.splash.out{opacity:0}
 .splash-in{display:flex;flex-direction:column;align-items:center;gap:14px}
 .splash .title{color:#fff;font-weight:700;font-size:clamp(40px,12vw,72px);letter-spacing:.02em;
   animation:dcTitle 1.6s cubic-bezier(.2,.7,.2,1) both;text-shadow:0 0 28px rgba(15,118,110,.55)}
@@ -199,3 +200,8 @@ tfoot td{font-weight:700}
 .thumb{position:relative;flex:0 0 auto}
 .thumb img{width:64px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .thumb span{position:absolute;left:4px;top:4px;background:var(--ink);color:#fff;font-size:11px;font-weight:700;border-radius:8px;padding:1px 6px}
+
+.seg button small{display:block;font-size:11px;font-weight:500;opacity:.8}
+.seg button{height:auto;min-height:56px;padding:6px 4px;font-size:14px;line-height:1.2}
+.seg button.on.r{border-color:#7A5A00;background:#F1EEE6;color:#5C4700}
+.tag.reserve{color:#7A5A00}

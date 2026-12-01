@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -72,7 +72,13 @@ window.addEventListener('popstate', () => {
   if (S.stack.length > 1) { S.stack.pop(); S.route = S.stack[S.stack.length - 1]; render(); }
 });
 
-const splashDone = Promise.resolve();  // no animated title: Android's own start screen is enough
+// Animated "DayClose" title while the app starts (about 1.8 s), then fades into the app
+const splashDone = new Promise((res) => {
+  const el = document.querySelector('#app .splash');
+  if (!el) return res();
+  el.innerHTML = '<div class="splash-in"><div class="title">DayClose</div><div class="line"></div><div class="tag">दिन का हिसाब · Daily cash close</div></div>';
+  setTimeout(() => { el.classList.add('out'); setTimeout(res, 350); }, 1800);
+});
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
@@ -222,7 +228,7 @@ function suggestCats(name) {
 
 // ---------------------------------------------------------------- labels
 const MODE_TAG = {
-  expense: { cash: 'Cash · नकद', wallet: 'Wallet · वॉलेट', online: 'Bank', none: '' },
+  expense: { cash: 'Today\'s cash · आज का कैश', reserve: 'Reserve cash · पीछे का कैश', wallet: 'Wallet · वॉलेट', online: 'Bank', none: '' },
   sale: { cash: 'Cash in hand', online: 'Online', aggregator: 'Bank next day' },
   adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary' },
 };
@@ -293,7 +299,7 @@ VIEWS.chat = async (r) => {
   ].sort((a, b) => a.at.localeCompare(b.at));
   const all = [...entQ.data, ...pending];
   const sumBy = (f) => all.filter(f).reduce((a, e) => a + Number(e.amount), 0);
-  const cashOut = sumBy((e) => e.kind === 'expense' && e.mode === 'cash');
+  const cashOut = sumBy((e) => e.kind === 'expense' && (e.mode === 'cash' || e.mode === 'reserve'));
   const walOut = sumBy((e) => e.kind === 'expense' && e.mode === 'wallet');
   const salesIn = sumBy((e) => e.kind === 'sale');
   const editable = !['matched', 'locked'].includes(d.status) || isAdmin();
@@ -335,8 +341,8 @@ VIEWS.chat = async (r) => {
       const e = x.e, cat = catById(e.category_id);
       bodyHtml += `<button class="bubble ${e.kind} ${e._pending ? 'pending' : ''}" ${e._pending || !editable ? '' : `data-act="editEntry" data-id="${e.id}"`}>
         <div class="lb">${esc(e.label)}</div>
-        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}${billSet.has(e.id) ? ' · 🧾 bill' : ''}${e.proof_path ? ' · 📎 proof' : (e.mode === 'wallet' ? ' · <b style="color:var(--short)">no proof</b>' : '')}</div>` : ''}
-        <div class="ln"><span class="amt">${inr(e.amount)}</span><span class="tag ${e.mode === 'wallet' ? 'wallet' : ''}">${esc(tagOf(e))} ${e._pending ? '⏳' : '✓'}</span></div>
+        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}${billSet.has(e.id) ? ' · 🧾 bill' : ''}${e.proof_path ? ' · 📎 proof' : ''}</div>` : ''}
+        <div class="ln"><span class="amt">${inr(e.amount)}</span><span class="tag ${e.mode === 'wallet' ? 'wallet' : (e.mode === 'reserve' ? 'reserve' : '')}">${esc(tagOf(e))} ${e._pending ? '⏳' : '✓'}</span></div>
       </button>`;
     }
   }
@@ -418,7 +424,7 @@ VIEWS.match = async (r) => {
       ${e.kind === 'expense' ? `<select aria-label="Category for ${esc(e.label)}" data-change="setCat" data-id="${e.id}">${expCats.map((c) => `<option value="${c.id}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : `<div class="s">${esc(tagOf(e))}</div>`}
       </div>
       ${billSet.has(e.id) ? `<button class="btn ghost sm" data-act="viewBill" data-entry="${e.id}">🧾 Bill</button>` : ''}
-      ${e.proof_path ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(e.proof_path)}">📎 Proof</button>` : (e.mode === 'wallet' && e.kind === 'expense' ? '<span class="badge st-mismatch">no proof</span>' : '')}
+      ${e.proof_path ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(e.proof_path)}">📎 Proof</button>` : ''}
       <div class="a">${inr(e.amount)}</div>
     </div>`).join('')}</div></div>`;
   const diff = d.difference;
@@ -447,7 +453,7 @@ VIEWS.match = async (r) => {
       <div class="card">
         <h3>Sales match</h3>
         <div class="row"><span class="l">Cash in hand (after expenses)</span><span>${inr(d.cash_net)}</span></div>
-        <div class="row"><span class="l">+ Cash expenses</span><span>${inr(d.cash_expenses)}</span></div>
+        <div class="row"><span class="l">+ Paid from today's cash</span><span>${inr(d.cash_expenses)}</span></div>
         <div class="row"><span class="l">+ Online (PP)</span><span>${inr(d.online)}</span></div>
         <div class="row"><span class="l">+ Ownly / aggregator</span><span>${inr(d.aggregator)}</span></div>
         <div class="row"><span class="l">+ Cancelled bills</span><span>${inr(d.cancelled)}</span></div>
@@ -460,6 +466,7 @@ VIEWS.match = async (r) => {
         <h3>Cash & wallet (carried forward)</h3>
         <button class="row" style="width:100%;border:0;background:none;padding:5px 0" data-act="editOpening" data-day="${d.id}" data-v="${d.opening_cash}" ${locked ? 'disabled' : ''}><span class="l">Opening cash ${locked ? '' : '✎'}</span><span>${inr(d.opening_cash)}</span></button>
         <div class="row"><span class="l">+ Cash in hand (today)</span><span>${inr(d.cash_net)}</span></div>
+        ${Number(d.reserve_expenses) ? `<div class="row"><span class="l">− Paid from reserve cash</span><span>${inr(d.reserve_expenses)}</span></div>` : ''}
         <div class="hr"></div>
         <div class="row b"><span>Closing cash</span><span>${inr(d.closing_cash)}</span></div>
         <div class="row"><span class="l">Wallet balance</span><span>${inr(wal.data ?? 0)}</span></div>
@@ -467,8 +474,9 @@ VIEWS.match = async (r) => {
       </div>
       ${group('Sales', ents.filter((e) => e.kind === 'sale'))}
       ${group('Adjustments', ents.filter((e) => e.kind === 'adjustment'))}
-      ${group('Cash expenses', ents.filter((e) => e.kind === 'expense' && e.mode === 'cash'))}
-      ${group('Wallet / bank expenses', ents.filter((e) => e.kind === 'expense' && e.mode !== 'cash'))}
+      ${group("Paid from today's cash (in match)", ents.filter((e) => e.kind === 'expense' && e.mode === 'cash'))}
+      ${group('Paid from reserve cash (not in match)', ents.filter((e) => e.kind === 'expense' && e.mode === 'reserve'))}
+      ${group('Wallet / bank payments (not in match)', ents.filter((e) => e.kind === 'expense' && !['cash', 'reserve'].includes(e.mode)))}
       ${d.note ? `<div class="banner b-note">Note: ${esc(d.note)}</div>` : ''}
       <div class="btnrow">
         <button class="btn ghost" data-act="openChat" data-outlet="${d.outlet_id}" data-date="${d.date}">Add / edit entries</button>
@@ -559,7 +567,7 @@ VIEWS.wallet = async () => {
     <div class="body">
       <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
       <div class="card"><h3>Money issued · tap to edit</h3><div class="list">${txq.data.map((t) => `<button class="li" data-act="editWallet" data-id="${t.id}"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
-      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')} · ${e.proof_path ? '📎 proof' : '<b style="color:var(--short)">no proof</b>'}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
+      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}${e.proof_path ? ' · 📎 proof' : ''}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
     </div>
     ${adminNav('wallet')}
   </div>`;
@@ -637,9 +645,11 @@ SHEETS.entry = (s) => {
     <label class="f" for="sh_amt">Amount · रकम (₹)</label>
     <input class="in money" id="sh_amt" data-model="amount" type="number" inputmode="decimal" value="${esc(s.amount || '')}" placeholder="0" ${isNew && !s.name ? '' : 'autofocus'}>
     ${isExp ? `<div class="seg">
-      <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Cash · नकद</button>
-      <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet · वॉलेट</button>
-    </div>` : ''}
+      <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Today's cash<small>आज के कैश से</small></button>
+      <button class="${s.mode === 'reserve' ? 'on r' : ''}" data-act="setMode" data-m="reserve">Reserve cash<small>पीछे के कैश से</small></button>
+      <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet<small>वॉलेट से</small></button>
+    </div>
+    <div class="small muted" style="margin-top:4px">${s.mode === 'reserve' ? 'Old saved cash (e.g. boneless chicken, Anmol Traders) — not counted in today\'s sales match · आज की बिक्री में नहीं गिना जाएगा' : s.mode === 'wallet' ? 'Paid from the wallet — not counted in today\'s sales match' : 'Paid from today\'s sale cash — counted in the sales match'}</div>` : ''}
     ${isExp && s.mode === 'wallet' ? proofSectionHtml(s) : ''}
     ${isExp && (CONFIG.BILL_SCAN || s.hasBill) ? billSectionHtml(s) : ''}
     ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
@@ -818,10 +828,12 @@ SHEETS.closeDay = (s) => {
     <div class="row"><span class="l">Online / PP</span><b>${inr(d.online)}</b></div>
     <div class="row"><span class="l">Ownly</span><b>${inr(d.aggregator)}</b></div>
     <div class="row"><span class="l">Cancelled · कैंसिल</span><b>${inr(d.cancelled)}</b></div>
-    <div class="row"><span class="l">Cash expenses · नकद खर्च</span><b>${inr(d.cash_expenses)}</b></div>
-    <div class="row"><span class="l">Wallet expenses · वॉलेट खर्च</span><b>${inr(d.wallet_expenses)}</b></div>
+    <div class="row"><span class="l">Paid from today's cash · आज के कैश से</span><b>${inr(d.cash_expenses)}</b></div>
     <div class="hr"></div>
     <div class="row b"><span>Total sales · कुल बिक्री</span><span>${inr(d.expected_sales)}</span></div>
+    <div class="small muted" style="margin:6px 0 2px">Not in sales · बिक्री में नहीं:</div>
+    <div class="row"><span class="l">Paid from reserve cash · पीछे के कैश से</span><b>${inr(d.reserve_expenses)}</b></div>
+    <div class="row"><span class="l">Paid from wallet · वॉलेट से</span><b>${inr(d.wallet_expenses)}</b></div>
     ${d.cash_net === 0 ? `<div class="banner b-short">Cash in hand is ₹0. Did you forget to add "Cash"? · "Cash" डालना भूल गए?</div>` : ''}
     <button class="btn teal" data-act="confirmClose">Send to manager · मैनेजर को भेजें</button>`;
 };
@@ -847,7 +859,7 @@ function readForm() {
 }
 const KIND_OPTS = [['expense', 'Expense'], ['sale', 'Sale'], ['adjustment', 'Adjustment']];
 const SUB_OPTS = [['', '— (expenses)'], ['cash', 'Sale: cash in hand'], ['online', 'Sale: online'], ['aggregator', 'Sale: aggregator (bank next day)'], ['cancel', 'Adjustment: cancelled bill'], ['complimentary', 'Adjustment: complimentary']];
-const MODE_OPTS = [['cash', 'Cash'], ['wallet', 'Wallet'], ['online', 'Online / bank'], ['none', 'None']];
+const MODE_OPTS = [['cash', "Today's cash"], ['reserve', 'Reserve cash (old cash)'], ['wallet', 'Wallet'], ['online', 'Online / bank'], ['none', 'None']];
 const outletOpts = (allLabel) => [['', allLabel], ...S.outlets.map((o) => [o.id, o.name])];
 const catOpts = (kind) => [['', '—'], ...S.cats.filter((c) => !kind || c.kind === kind).map((c) => [c.id, c.name])];
 
@@ -899,7 +911,7 @@ function startEntry(it, amount) {
   openSheet({
     type: 'entry', itemId: it.id, label: it.label + (it.label_hi ? ' · ' + it.label_hi : ''),
     kind: it.kind, sub: it.sub, catId: it.category_id, partyId: it.party_id,
-    mode: it.kind === 'expense' ? (it.default_mode === 'wallet' ? 'wallet' : 'cash') : (it.sub === 'cash' ? 'cash' : it.kind === 'sale' ? 'online' : 'none'),
+    mode: it.kind === 'expense' ? (['wallet', 'reserve'].includes(it.default_mode) ? it.default_mode : 'cash') : (it.sub === 'cash' ? 'cash' : it.kind === 'sale' ? 'online' : 'none'),
     amount: amount || '',
   });
 }
@@ -912,8 +924,6 @@ ACT.saveEntry = async (el) => {
   if (!(amount > 0)) return toast('Enter amount · रकम डालें');
   if (s.billBusy) return toast('Wait — reading bill… · बिल पढ़ रहे हैं');
   if (s.pages?.length && !s.bill) return toast('Tap "Done, read bill" first, or "Start again" to remove the photos · पहले "हो गया" दबाएँ', 4000);
-  const needsProof = s.kind === 'expense' && s.mode === 'wallet' && !s.editId;
-  if (needsProof && !s.proofBlob) return toast('Attach the payment screenshot · पेमेंट का स्क्रीनशॉट जोड़ें', 3500);
   const billTotal = s.bill ? Number(s.bill.total ?? s.bill.items_total ?? 0) : 0;
   if (billTotal && Math.abs(billTotal - amount) > 1 && !confirm(`Bill total is ${inr(billTotal)} but amount is ${inr(amount)}. Save anyway? · फिर भी सेव करें?`)) return;
   el.disabled = true;
@@ -1102,8 +1112,8 @@ function downloadCSV(name, rows) {
 ACT.csvDays = () => {
   const R = S._report; if (!R) return;
   downloadCSV(`DayClose_days_${R.from}_to_${R.to}.csv`, [
-    ['Date', 'Outlet', 'Status', 'Opening cash', 'Cash in hand', 'Cash expenses', 'Online', 'Aggregator', 'Cancelled', 'Complimentary', 'Wallet expenses', 'Should be (Petpooja)', 'Petpooja', 'Difference (+short/-excess)', 'Closing cash', 'Note'],
-    ...R.days.map((d) => [d.date, d.outlet_name, d.status, d.opening_cash, d.cash_net, d.cash_expenses, d.online, d.aggregator, d.cancelled, d.complimentary, d.wallet_expenses, d.expected_sales, d.petpooja_sales, d.difference, d.closing_cash, d.note]),
+    ['Date', 'Outlet', 'Status', 'Opening cash', 'Cash in hand', 'Paid from today\'s cash', 'Online', 'Aggregator', 'Cancelled', 'Complimentary', 'Paid from reserve cash', 'Wallet expenses', 'Should be (Petpooja)', 'Petpooja', 'Difference (+short/-excess)', 'Closing cash', 'Note'],
+    ...R.days.map((d) => [d.date, d.outlet_name, d.status, d.opening_cash, d.cash_net, d.cash_expenses, d.online, d.aggregator, d.cancelled, d.complimentary, d.reserve_expenses, d.wallet_expenses, d.expected_sales, d.petpooja_sales, d.difference, d.closing_cash, d.note]),
   ]);
 };
 ACT.csvEntries = () => {
@@ -1223,7 +1233,7 @@ ACT.editPartyCfg = (el) => {
     fields: [
       { key: 'name', label: 'Party name', value: p.name, autofocus: !p.id },
       { key: 'category_id', label: 'Category', type: 'select', options: catOpts('expense'), value: p.category_id },
-      { key: 'default_mode', label: 'Usually paid by', type: 'select', options: [['cash', 'Cash'], ['wallet', 'Wallet']], value: p.default_mode },
+      { key: 'default_mode', label: 'Usually paid by', type: 'select', options: [['cash', "Today's cash"], ['reserve', 'Reserve cash (old cash)'], ['wallet', 'Wallet']], value: p.default_mode },
       { key: 'phone', label: 'Phone (optional)', type: 'tel', value: p.phone },
       { key: 'active', label: 'Active', type: 'check', value: p.active },
       ...(p.id ? [] : [{ key: 'button', label: 'Also add a quick button for staff', type: 'check', value: true }]),
@@ -1789,15 +1799,13 @@ ACT.viewUseTotal = async (el) => {
 
 // ---------- wallet payment screenshot ----------
 function proofSectionHtml(s) {
-  const need = !s.editId && !s.proofBlob;
-  return `<div class="proofbox ${need ? 'need' : ''}">
-    <div class="f">📎 Payment screenshot · पेमेंट का स्क्रीनशॉट ${s.editId ? '' : '<b style="color:var(--short)">*</b>'}</div>
+  return `<div class="proofbox">
+    <div class="f">📎 Payment screenshot (optional) · स्क्रीनशॉट (ज़रूरी नहीं)</div>
     ${s.proofUrl ? `<img src="${esc(s.proofUrl)}" alt="Payment screenshot" class="proofimg">` : ''}
     <div class="btnrow">
       ${s.proofPath && !s.proofBlob ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(s.proofPath)}">View screenshot</button>` : ''}
       <button class="btn ${s.proofBlob || s.proofPath ? 'ghost' : 'teal'} sm" data-act="pickProof">${s.proofBlob || s.proofPath ? 'Change' : 'Attach screenshot · जोड़ें'}</button>
     </div>
-    ${need ? '<div class="small" style="color:var(--short)">Needed for wallet payments · वॉलेट पेमेंट के लिए ज़रूरी</div>' : ''}
   </div>`;
 }
 ACT.pickProof = async () => {

@@ -29,7 +29,7 @@ STEP 1 – Judge the photo. Set "usable" to false if ANY of these is true, and s
   "cut_off"     – part of the bill (item lines or the total) is outside the photo
   "too_far"     – bill is too small in the photo to read
   "other"       – anything else that stops a reliable reading (explain in "problem_detail")
-If the photo is readable, "usable" = true and "problem" = "".
+If the photo is readable, "usable" = true and "problem" = "none".
 
 STEP 2 – If usable, read the bill exactly. Do NOT guess numbers you cannot see; use null.
   party_name: the seller/supplier name at the top (not the buyer)
@@ -44,7 +44,7 @@ const SCHEMA = {
   type: 'OBJECT',
   properties: {
     usable: { type: 'BOOLEAN' },
-    problem: { type: 'STRING', enum: ['', 'not_a_bill', 'blurry', 'dark', 'cut_off', 'too_far', 'other'] },
+    problem: { type: 'STRING', enum: ['none', 'not_a_bill', 'blurry', 'dark', 'cut_off', 'too_far', 'other'] },
     problem_detail: { type: 'STRING' },
     party_name: { type: 'STRING' },
     bill_no: { type: 'STRING' },
@@ -80,7 +80,9 @@ Deno.serve(async (req) => {
     // 1. Who is calling?
     const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     if (!token) return json({ error: 'Please log in again' }, 401);
-    const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+    // Works with old (anon) and new (publishable) Supabase keys: falls back to the key the app sent
+    const apiKey = Deno.env.get('SUPABASE_ANON_KEY') || Deno.env.get('SUPABASE_PUBLISHABLE_KEY') || req.headers.get('apikey') || '';
+    const sb = createClient(Deno.env.get('SUPABASE_URL')!, apiKey, {
       global: { headers: { Authorization: `Bearer ${token}` } },
       auth: { persistSession: false },
     });
@@ -116,6 +118,8 @@ Deno.serve(async (req) => {
     const text = g?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
     let bill;
     try { bill = JSON.parse(text); } catch { return json({ error: 'Could not read the bill, please retake' }, 502); }
+
+    if (bill.problem === 'none') bill.problem = '';
 
     // 4. Check the arithmetic
     const items = Array.isArray(bill.items) ? bill.items.filter((i: { name?: string }) => i && i.name) : [];

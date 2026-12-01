@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -971,6 +971,7 @@ ACT.confirmClose = async (el) => {
 ACT.staffMenu = () => openSheet({ type: 'staffMenu' });
 SHEETS.staffMenu = () => `<div class="sheet-head"><div class="t">${esc(S.profile.name || 'Menu')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
   <button class="btn teal" data-act="staffCount">Stock count · स्टॉक गिनती</button>
+  <button class="btn ghost" data-act="staffScan">📷 Scan supplier bill · बिल स्कैन</button>
   <button class="btn ghost" data-act="enableAlerts">Turn on alerts · अलर्ट चालू करें</button>
   <button class="btn danger" data-act="signOut">Logout · लॉगआउट (change phone / outlet)</button>
   <div class="small muted center">DayClose v${APP_VERSION} · ${esc(S.profile.login_id)}</div>`;
@@ -1563,19 +1564,21 @@ ACT.importRestokk = async (el) => {
 
 // ---------- Monthly supplier invoice scan ----------
 VIEWS.scan = async () => {
-  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
-  const sel = S.scanOutlet || outlets[0]?.id;
+  const admin = isAdmin();
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet' && (admin || o.id === S.profile.outlet_id));
+  const sel = admin ? (S.scanOutlet || outlets[0]?.id) : S.profile.outlet_id;
+  S.scanOutlet = sel;
   const jobs = S.scanJobs || [];
   return `<div class="screen wide">
     <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
-      <div class="grow"><div class="t1">Scan supplier invoices</div><div class="t2">Prices from local suppliers' bills</div></div></div>
+      <div class="grow"><div class="t1">Scan supplier bills · बिल स्कैन</div><div class="t2">${admin ? "Prices from local suppliers' bills" : 'फोटो लें — पूरा बिल, साफ़ रोशनी'}</div></div></div>
     <div class="body">
       <div class="card">
         <label class="f" for="scan_outlet">Bills are for</label>
-        <select class="in" id="scan_outlet" data-change="scanOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)} — price list ${esc(groupLabel(o.price_group || o.code))}</option>`).join('')}</select>
+        <select class="in" id="scan_outlet" data-change="scanOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}${admin ? ' — price list ' + esc(groupLabel(o.price_group || o.code)) : ''}</option>`).join('')}</select>
         <div class="seg" style="margin-top:10px">
           <button data-act="billPick" data-src="scancam">📷 Take photo</button>
-          <button data-act="billPick" data-src="scangal">Choose photos</button>
+          <button data-act="billPick" data-src="scangal">Choose photos · गैलरी</button>
         </div>
         <input type="file" accept="image/*" capture="environment" id="scancam" class="hidden">
         <input type="file" accept="image/*" multiple id="scangal" class="hidden">
@@ -1585,12 +1588,13 @@ VIEWS.scan = async () => {
         <div style="display:flex;justify-content:space-between;gap:8px"><b>Photo ${jobs.length - i}</b><span class="small muted">${esc(j.fileName || '')}</span></div>
         ${j.state === 'reading' ? `<div class="billcard reading"><div class="spin"></div>Reading… · पढ़ रहे हैं</div>` : ''}
         ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="seg"><button data-act="billPick" data-src="scancam">📷 Retake</button></div>` : ''}
-        ${j.state === 'saved' ? billCardHtml(j.bill, null) + `<div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items added to the price list</div>` : ''}
+        ${j.state === 'saved' ? billCardHtml(j.bill, null) + `<div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items${isAdmin() ? ' added to the price list' : ' · बिल सेव हो गया'}</div>` : ''}
       </div>`).join('')}
     </div>
   </div>`;
 };
 ACT.openScan = () => go('scan');
+ACT.staffScan = () => { S.scanOutlet = S.profile.outlet_id; if (S.sheet) { closeSheet(true); go('scan', {}, false, true); } else go('scan'); };
 CHG.scanOutlet = (el) => { S.scanOutlet = el.value; };
 async function scanFiles(files) {
   const outletId = S.scanOutlet || S.outlets.find((o) => o.kind === 'outlet')?.id;

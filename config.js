@@ -14,7 +14,7 @@ export const CONFIG = {
   APP_NAME: 'DayClose',
 
   // Bill photo reading (needs the read-bill function + Gemini key). false = hide the camera button.
-  BILL_SCAN: false,
+  BILL_SCAN: true,
 
   // Restokk (ordering app) — to read Store prices for stock valuation. Publishable key is safe here.
   RESTOKK_URL: 'https://apzbjbkgjkmajbnhsxtj.supabase.co',

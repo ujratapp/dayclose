@@ -2,7 +2,7 @@
 // App files: network first (so every update reaches phones automatically), cache as backup when offline.
 // Library from esm.sh: cache first (its URL contains the version).
 // Supabase data is never cached here.
-const CACHE = 'dayclose-v13';
+const CACHE = 'dayclose-v14';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -27,6 +27,14 @@ self.addEventListener('fetch', (e) => {
   if (url.hostname === 'esm.sh' || url.hostname.endsWith('fonts.gstatic.com') || url.hostname.endsWith('fonts.googleapis.com')) {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); return res; })));
   }
+});
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'DayClose', {
+    body: d.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: 'dayclose-' + Date.now(), data: { url: d.url || './' },
+    vibrate: [150, 80, 150], requireInteraction: /short|excess/i.test(d.body || ''),
+  }));
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();

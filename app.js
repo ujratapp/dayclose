@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.8';
+const APP_VERSION = '1.4.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -882,6 +882,7 @@ ACT.recheck = () => afterLogin();
 ACT.signOut = async () => {
   if (!confirm('Logout from this phone? · इस फ़ोन से लॉगआउट करें?')) return;
   if (S.sheet) closeSheet(true);
+  await dropPushSub();
   await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
 
 // ---- staff chat
@@ -1278,10 +1279,37 @@ ACT.editPerson = (el) => {
     onSave: async (v) => { const { error } = await sb.rpc('set_profile', { p_user: p.user_id, p_name: v.name, p_role: v.role, p_outlet: v.outlet || null }); if (error) throw error; },
   });
 };
+// ---- alerts that arrive even when the app is closed (web push)
+function b64uToBytes(b64u) {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64u.length % 4)) % 4);
+  return Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+}
+async function savePushSub(quiet) {
+  try {
+    if (!CONFIG.PUSH_PUBLIC_KEY || !('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+    if (Notification.permission !== 'granted') return false;
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(CONFIG.PUSH_PUBLIC_KEY) });
+    const j = sub.toJSON();
+    const { error } = await sb.rpc('save_push_sub', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+    if (error) throw error;
+    return true;
+  } catch (e) { if (!quiet) fail(e); return false; }
+}
+async function dropPushSub() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (sub) await sb.rpc('drop_push_sub', { p_endpoint: sub.endpoint });
+  } catch {}
+}
 ACT.enableAlerts = async () => {
   if (typeof Notification === 'undefined') return toast('Alerts not supported on this device');
   const p = await Notification.requestPermission();
-  toast(p === 'granted' ? 'Alerts on ✓' : 'Alerts blocked — allow notifications in phone settings');
+  if (p !== 'granted') return toast('Alerts blocked — allow notifications for DayClose in phone settings', 4000);
+  const ok = await savePushSub(false);
+  toast(ok ? 'Alerts on ✓ — even when the app is closed · अलर्ट चालू' : 'Alerts on while the app is open', 3500);
   if (S.route.name === 'settings') refresh();
 };
 ACT.checkUpdate = async () => {
@@ -1870,6 +1898,7 @@ async function afterLogin() {
   await loadRef();
   subscribe();
   flushOutbox();
+  savePushSub(true);  // keeps this phone's alerts linked to this login
   if (p.role === 'staff') return openChat(p.outlet_id, todayIST(), true);
   go('home', { date: todayIST() }, true);
 }

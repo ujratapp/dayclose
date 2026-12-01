@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.3.2';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -913,7 +913,26 @@ ACT.editEntry = async (el) => {
   try { const { data: b } = await sb.from('bills').select('id').eq('entry_id', e.id).limit(1); hasBill = !!(b && b.length); } catch {}
   openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, partyId: e.party_id, amount: String(Number(e.amount)), name: e.label, hasBill });
 };
-ACT.billPick = (el) => { const i = document.getElementById(el.dataset.src); if (i) { i.value = ''; i.click(); } };
+// Photo picker lives outside the screen, so a screen refresh while the gallery/camera is open can't lose the photo
+function pickPhotos({ camera = false, multiple = false } = {}) {
+  return new Promise((resolve) => {
+    document.getElementById('dc-picker')?.remove();
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'dc-picker'; inp.style.display = 'none';
+    if (camera) inp.setAttribute('capture', 'environment');
+    if (multiple) inp.multiple = true;
+    inp.addEventListener('change', () => { S.picking = false; resolve([...(inp.files || [])]); }, { once: true });
+    document.body.appendChild(inp);
+    S.picking = true; clearTimeout(S._pickT); S._pickT = setTimeout(() => { S.picking = false; }, 180000);
+    inp.click();
+  });
+}
+ACT.billPick = async (el) => {
+  const src = el.dataset.src || '';
+  const files = await pickPhotos({ camera: src.endsWith('cam'), multiple: src === 'scangal' });
+  if (!files.length) return;
+  if (src.startsWith('scan')) scanFiles(files); else processBill(files[0]);
+};
 ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billErr: null }); renderSheet(); };
 ACT.viewBill = async (el) => {
   const { data: bills, error } = await sb.from('bills').select('*').eq('entry_id', el.dataset.entry).order('created_at', { ascending: false }).limit(1);
@@ -1660,6 +1679,7 @@ document.addEventListener('keydown', (ev) => {
   else if (ev.target.id === 'sh_amt') { ev.preventDefault(); $('[data-act="saveEntry"]')?.click(); }
 });
 document.addEventListener('visibilitychange', () => {
+  if (S.picking) return;  // coming back from camera/gallery: don't refresh
   if (document.visibilityState === 'visible' && S.profile && S.profile.role !== 'pending') { flushOutbox(); if (S.route.name === 'chat' && S.route.date !== todayIST() && S.profile.role === 'staff') openChat(S.profile.outlet_id, todayIST(), true); else refresh(); }
 });
 

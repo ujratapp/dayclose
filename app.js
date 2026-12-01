@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.3.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -41,6 +41,9 @@ const ICON = {
   list: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
   wallet: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M16 13h2M2 10h20M6 6V4h12v2"/></svg>',
   gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  menu: '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+  logout: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+  box: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>',
   bell: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg>',
 };
 
@@ -55,9 +58,10 @@ const outletById = (id) => S.outlets.find((o) => o.id === id);
 const catById = (id) => S.cats.find((c) => c.id === id);
 
 // ---------------------------------------------------------------- navigation
-function go(name, params = {}, replace = false) {
+function go(name, params = {}, replace = false, swap = false) {
   const r = { name, ...params };
   if (replace || !S.stack.length) { S.stack = [r]; history.replaceState({ r: 1 }, ''); }
+  else if (swap) { S.stack.push(r); history.replaceState({ r: S.stack.length }, ''); }  // reuse the closed sheet's history slot
   else { S.stack.push(r); history.pushState({ r: S.stack.length }, ''); }
   S.route = r; render();
 }
@@ -68,9 +72,11 @@ window.addEventListener('popstate', () => {
   if (S.stack.length > 1) { S.stack.pop(); S.route = S.stack[S.stack.length - 1]; render(); }
 });
 
+const splashDone = new Promise((r) => setTimeout(r, 1900));
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
+  await splashDone;
   const r = S.route;
   const view = VIEWS[r.name];
   if (!view) return;
@@ -168,7 +174,7 @@ async function notify(body, outletName) {
     if (Notification?.permission === 'granted') {
       const reg = await navigator.serviceWorker?.getRegistration();
       const title = 'DayClose' + (outletName ? ' · ' + outletName : '');
-      if (reg) reg.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'dayclose' });
+      if (reg) reg.showNotification(title, { body, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'dayclose' });
       else new Notification(title, { body });
     }
   } catch {}
@@ -242,7 +248,7 @@ const msgClass = (b) => /short/i.test(b) ? 'short' : /excess/i.test(b) ? 'excess
 // =====================================================================
 const VIEWS = {};
 
-VIEWS.boot = async () => `<div class="splash"><div class="logo">DayClose</div></div>`;
+VIEWS.boot = async () => $('#app').innerHTML;
 
 VIEWS.login = async (r) => {
   const signup = r.signup;
@@ -277,6 +283,7 @@ VIEWS.chat = async (r) => {
     sb.rpc('wallet_balance', { p_outlet: r.outletId, p_date: r.date }),
   ]);
   for (const x of [sumQ, entQ, msgQ]) if (x.error) throw x.error;
+  const billSet = await billEntrySet(r.outletId, r.date);
   const d = sumQ.data;
   const pending = obGet().filter((e) => e.day_id === r.dayId).map((e) => ({ ...e, _pending: true }));
   const timeline = [
@@ -309,7 +316,7 @@ VIEWS.chat = async (r) => {
     ${admin
       ? `<button class="pill-btn" data-act="openMatch" data-day="${d.id}">Match</button>`
       : (editable ? `<button class="pill-btn" data-act="closeDay">${d.status === 'mismatch' ? 'Resend' : 'Close Day'}</button>` : badge(d.status))}
-    ${admin ? '' : `<button class="icon-btn" aria-label="Menu" data-act="staffMenu">${ICON.gear}</button>`}
+    ${admin ? '' : `<button class="icon-btn" aria-label="Menu and logout" data-act="staffMenu">${ICON.menu}</button>`}
   </div>`;
 
   const strip = `<div class="summary">
@@ -328,11 +335,12 @@ VIEWS.chat = async (r) => {
       const e = x.e, cat = catById(e.category_id);
       bodyHtml += `<button class="bubble ${e.kind} ${e._pending ? 'pending' : ''}" ${e._pending || !editable ? '' : `data-act="editEntry" data-id="${e.id}"`}>
         <div class="lb">${esc(e.label)}</div>
-        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}</div>` : ''}
+        ${e.kind === 'expense' && cat ? `<div class="cat">${esc(cat.name)}${e.needs_review ? ' · new' : ''}${billSet.has(e.id) ? ' · 🧾 bill' : ''}</div>` : ''}
         <div class="ln"><span class="amt">${inr(e.amount)}</span><span class="tag ${e.mode === 'wallet' ? 'wallet' : ''}">${esc(tagOf(e))} ${e._pending ? '⏳' : '✓'}</span></div>
       </button>`;
     }
   }
+  if (!admin && monthEndHint(r.date)) bodyHtml += `<button class="banner b-note" style="border:0;text-align:center;font-weight:600" data-act="staffCount">Month-end stock count — tap to count · महीने के आखिर की स्टॉक गिनती</button>`;
   if (d.status === 'mismatch' && !admin) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
   if (d.status === 'matched' || d.status === 'locked') bodyHtml += `<div class="banner b-ok center">Day matched ✓ · हिसाब सही है</div>`;
 
@@ -352,7 +360,7 @@ VIEWS.chat = async (r) => {
 // ---------- ADMIN HOME ----------
 function adminNav(on) {
   const b = (k, icon, label) => `<button class="${on === k ? 'on' : ''}" data-act="nav" data-to="${k}">${icon}<span>${label}</span></button>`;
-  return `<nav class="bottomnav">${b('home', ICON.home, 'Today')}${b('history', ICON.list, 'Reports')}${b('wallet', ICON.wallet, 'Wallet')}${b('settings', ICON.gear, 'Settings')}</nav>`;
+  return `<nav class="bottomnav">${b('home', ICON.home, 'Today')}${b('history', ICON.list, 'Reports')}${b('wallet', ICON.wallet, 'Wallet')}${b('stock', ICON.box, 'Stock')}${b('settings', ICON.gear, 'Settings')}</nav>`;
 }
 
 VIEWS.home = async (r) => {
@@ -381,6 +389,7 @@ VIEWS.home = async (r) => {
   return `<div class="screen wide">
     <div class="topbar">
       <div class="grow"><div class="t2">${esc(S.profile.name || 'Central Manager')}</div><div class="t1" style="font-size:20px;font-weight:700">Day Close</div></div>
+      <button class="icon-btn dark" aria-label="Logout" title="Logout" data-act="signOut">${ICON.logout}</button>
       <button class="icon-btn dark" aria-label="Previous day" data-act="homeDay" data-n="-1">${ICON.back}</button>
       <div style="font-weight:600;font-size:14px;min-width:92px;text-align:center">${esc(fmtDate(date))}</div>
       <button class="icon-btn dark" aria-label="Next day" data-act="homeDay" data-n="1" ${date >= todayIST() ? 'disabled style="opacity:.3"' : ''}>${ICON.next}</button>
@@ -401,13 +410,14 @@ VIEWS.match = async (r) => {
   ]);
   if (sumQ.error) throw sumQ.error; if (entQ.error) throw entQ.error;
   const d = sumQ.data, ents = entQ.data;
-  const wal = await sb.rpc('wallet_balance', { p_outlet: d.outlet_id, p_date: d.date });
+  const [wal, billSet] = await Promise.all([sb.rpc('wallet_balance', { p_outlet: d.outlet_id, p_date: d.date }), billEntrySet(d.outlet_id, d.date)]);
   const expCats = S.cats.filter((c) => c.kind === 'expense' && c.active);
   const group = (title, list) => !list.length ? '' : `<div class="card"><h3>${esc(title)}</h3><div class="list">${list.map((e) => `
     <div class="li">
       <div class="grow"><div class="t">${esc(e.label)}${e.needs_review ? ' <span class="badge st-submitted">new</span>' : ''}</div>
       ${e.kind === 'expense' ? `<select aria-label="Category for ${esc(e.label)}" data-change="setCat" data-id="${e.id}">${expCats.map((c) => `<option value="${c.id}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : `<div class="s">${esc(tagOf(e))}</div>`}
       </div>
+      ${billSet.has(e.id) ? `<button class="btn ghost sm" data-act="viewBill" data-entry="${e.id}">🧾 Bill</button>` : ''}
       <div class="a">${inr(e.amount)}</div>
     </div>`).join('')}</div></div>`;
   const diff = d.difference;
@@ -504,6 +514,7 @@ VIEWS.history = async (r) => {
           <button class="btn teal" data-act="runReport">Show</button>
           <button class="btn ghost" data-act="csvDays">Days → Excel (CSV)</button>
           <button class="btn ghost" data-act="csvEntries">All entries → Excel (CSV)</button>
+          ${CONFIG.BILL_SCAN ? '' : '<!--'}<button class="btn ghost" data-act="csvBills">Bill items & prices → Excel (CSV)</button>${CONFIG.BILL_SCAN ? '' : '-->'}
         </div>
       </div>
       <div class="grid2">
@@ -537,13 +548,17 @@ VIEWS.wallet = async () => {
   const date = todayIST();
   const outlets = S.outlets.filter((o) => o.kind === 'outlet');
   const bals = await Promise.all(outlets.map((o) => sb.rpc('wallet_balance', { p_outlet: o.id, p_date: date })));
-  const { data: tx, error } = await sb.from('wallet_txns').select('*').order('created_at', { ascending: false }).limit(40);
-  if (error) throw error;
+  const [txq, payq] = await Promise.all([
+    sb.from('wallet_txns').select('*').order('date', { ascending: false }).order('created_at', { ascending: false }).limit(40),
+    sb.from('entries').select('*').eq('kind', 'expense').eq('mode', 'wallet').order('date', { ascending: false }).order('created_at', { ascending: false }).limit(60),
+  ]);
+  if (txq.error) throw txq.error; if (payq.error) throw payq.error;
   return `<div class="screen wide">
     <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Wallets</div><div class="t2">Money issued to outlets for payments</div></div></div>
     <div class="body">
       <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
-      <div class="card"><h3>Recent</h3><div class="list">${tx.map((t) => `<div class="li"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div></div>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
+      <div class="card"><h3>Money issued · tap to edit</h3><div class="list">${txq.data.map((t) => `<button class="li" data-act="editWallet" data-id="${t.id}"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
+      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
     </div>
     ${adminNav('wallet')}
   </div>`;
@@ -624,12 +639,130 @@ SHEETS.entry = (s) => {
       <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Cash · नकद</button>
       <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet · वॉलेट</button>
     </div>` : ''}
+    ${isExp && (CONFIG.BILL_SCAN || s.hasBill) ? billSectionHtml(s) : ''}
     ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
     <button class="btn" data-act="saveEntry">${s.editId ? 'Save · सेव करें' : 'Add · जोड़ें'}</button>
     ${s.editId ? `<button class="btn danger" data-act="deleteEntry">Delete · हटाएँ</button>` : ''}`;
 };
+// ---------- bill photo ----------
+const BILL_PROBLEM = {
+  blurry: 'Photo is blurry — hold the phone steady · फोटो धुंधली है',
+  dark: 'Too dark or shiny — use more light · रोशनी कम है',
+  cut_off: 'Part of the bill is cut off — fit the whole bill · पूरा बिल फोटो में लें',
+  too_far: 'Bill is too small — move closer · पास से फोटो लें',
+  not_a_bill: 'This does not look like a bill · यह बिल नहीं लगता',
+  other: 'Could not read the bill · बिल पढ़ा नहीं गया',
+};
+function billPhotoButtons(label) {
+  return `<div class="seg">
+    <button data-act="billPick" data-src="billcam">📷 ${label || 'Bill photo · बिल फोटो'}</button>
+    <button data-act="billPick" data-src="billgal">Gallery</button>
+  </div>
+  <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden">
+  <input type="file" accept="image/*" id="billgal" class="hidden">`;
+}
+function billCardHtml(b, enteredAmount) {
+  const total = Number(b.total ?? b.items_total ?? 0);
+  const items = b.items || [];
+  const sub = [b.bill_no ? 'Bill ' + b.bill_no : '', b.bill_date || ''].filter(Boolean).join(' · ');
+  const amtWarn = enteredAmount && total && Math.abs(num(enteredAmount) - total) > 1;
+  return `<div class="billcard">
+    <div class="bc-h"><div class="grow"><div class="t">${esc(b.party_name || 'Bill')}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</div><div class="amt">${inr(total)}</div></div>
+    ${items.length ? `<div class="tablewrap"><table class="bc-t"><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amt</th></tr></thead><tbody>
+      ${items.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.qty ?? ''}${i.unit ? ' ' + esc(i.unit) : ''}</td><td>${i.rate != null ? inr(i.rate) : ''}</td><td>${i.amount != null ? inr(i.amount) : ''}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}
+    ${Number(b.tax) ? `<div class="row"><span class="l">Tax / GST</span><span>${inr(b.tax)}</span></div>` : ''}
+    ${Number(b.discount) ? `<div class="row"><span class="l">Discount</span><span>−${inr(b.discount)}</span></div>` : ''}
+    ${b.adds_up === false ? `<div class="banner b-short">Items add up to ${inr(b.items_total)} but the bill says ${inr(b.subtotal ?? b.total)} — check or retake · जोड़ मेल नहीं खा रहा</div>`
+      : b.adds_up ? `<div class="small" style="color:var(--teal-d);font-weight:600">✓ Items match the bill total</div>` : ''}
+    ${b.confidence === 'low' ? `<div class="banner b-note">Some numbers were hard to read — please check them.</div>` : ''}
+    ${amtWarn ? `<div class="banner b-note">Bill total ${inr(total)} · amount entered ${inr(enteredAmount)}</div>` : ''}
+    ${b.notes ? `<div class="small muted">${esc(b.notes)}</div>` : ''}
+  </div>`;
+}
+function billSectionHtml(s) {
+  if (s.billBusy) return `<div class="billcard reading"><div class="spin"></div>Reading bill… · बिल पढ़ रहे हैं</div>`;
+  if (s.billErr) return `<div class="banner b-short">${esc(s.billErr)}</div>${billPhotoButtons('Retake · फिर से फोटो')}`;
+  if (s.bill) return billCardHtml(s.bill, s.amount) + `<div class="btnrow"><button class="btn ghost sm" data-act="billPick" data-src="billcam">Retake · फिर से</button><button class="btn ghost sm" data-act="billRemove">Remove bill</button></div>
+    <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden"><input type="file" accept="image/*" id="billgal" class="hidden">`;
+  if (s.hasBill) return `<button class="btn ghost" data-act="viewBill" data-entry="${s.editId}">🧾 View bill · बिल देखें</button>`;
+  return billPhotoButtons();
+}
+async function compressImage(file, max = 2000, q = 0.82) {
+  let img;
+  try { img = await createImageBitmap(file); }
+  catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not open photo')); i.src = URL.createObjectURL(file); }); }
+  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+  const b64 = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+  return { blob, b64 };
+}
+async function processBill(file) {
+  const s = S.sheet; if (!s || !file) return;
+  s.bill = null; s.billErr = null; s.billBlob = null; s.billBusy = true; renderSheet();
+  try {
+    if (!navigator.onLine) throw new Error('offline');
+    const { blob, b64 } = await compressImage(file);
+    s.billBlob = blob;
+    const { data, error } = await sb.functions.invoke('read-bill', { body: { image: b64, mime: 'image/jpeg' } });
+    if (error) {
+      let msg = error.message;
+      try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    if (data?.error) throw new Error(data.error);
+    if (!data.usable) {
+      s.billErr = (BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + (data.problem_detail ? ` (${data.problem_detail})` : '') + '. Please take the photo again · दोबारा फोटो लें';
+      s.billBlob = null;
+    } else {
+      s.bill = data;
+      const total = Number(data.total ?? data.items_total ?? 0);
+      if (total > 0 && !num(s.amount)) s.amount = String(total);
+      if (s.isNewItem && !(s.name || '').trim() && data.party_name) s.name = data.party_name;
+    }
+  } catch (e) {
+    s.billErr = isNetErr(e) || e.message === 'offline' ? 'Bill photo needs internet · बिल के लिए इंटरनेट चाहिए' : 'Could not read the bill: ' + e.message;
+    s.billBlob = null;
+  } finally {
+    if (S.sheet === s) { s.billBusy = false; renderSheet(); }
+  }
+}
+const validDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(Date.parse(d)) ? d : null);
+const numOrNull = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+async function attachBill(entry, s) {
+  const b = s.bill;
+  const path = `${entry.outlet_id}/${entry.date}/${uid()}.jpg`;
+  const up = await sb.storage.from('bills').upload(path, s.billBlob, { contentType: 'image/jpeg', upsert: false });
+  if (up.error) throw up.error;
+  const { data: bill, error } = await sb.from('bills').insert({
+    entry_id: entry.id || null, outlet_id: entry.outlet_id, date: entry.date,
+    party_name: b.party_name || null, party_id: s.partyId || null, bill_no: b.bill_no || null, bill_date: validDate(b.bill_date),
+    subtotal: numOrNull(b.subtotal), tax: numOrNull(b.tax), discount: numOrNull(b.discount), total: numOrNull(b.total),
+    items_total: numOrNull(b.items_total), adds_up: b.adds_up ?? null, confidence: b.confidence || null, image_path: path, raw: b,
+  }).select('id').single();
+  if (error) throw error;
+  const rows = (b.items || []).map((i, k) => ({ bill_id: bill.id, outlet_id: entry.outlet_id, date: entry.date, party_name: b.party_name || null,
+    name: String(i.name).slice(0, 200), qty: numOrNull(i.qty), unit: i.unit || null, rate: numOrNull(i.rate), amount: numOrNull(i.amount), sort: k }));
+  if (rows.length) { const { error: e2 } = await sb.from('bill_items').insert(rows); if (e2) throw e2; }
+}
+async function insertEntryWithBill(row, s) {
+  if (!navigator.onLine) throw new Error('Bill photo needs internet · बिल के लिए इंटरनेट चाहिए');
+  row.client_id = uid();
+  const { data, error } = await sb.from('entries').insert(row).select('id,outlet_id,date').single();
+  if (error) throw error;
+  try { await attachBill(data, s); }
+  catch (e) { console.error(e); toast('Entry saved, but the bill photo could not be saved: ' + (e.message || e), 5000); }
+}
+SHEETS.billView = (s) => `<div class="sheet-head"><div class="t">Bill · बिल</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  ${billCardHtml({ ...s.bill, items: s.items }, null)}
+  ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener"><img src="${esc(s.url)}" alt="Bill photo" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>` : '<div class="muted small">Photo not available</div>'}`;
+
+const catText = (s) => [s.name || '', ...((s.bill?.items || []).map((i) => i.name))].join(' ');
 function catChipsHtml(s) {
-  const { sug, all } = suggestCats(s.name);
+  const { sug, all } = suggestCats(catText(s));
   const chosen = s.catId || sug[0]?.id;
   return all.slice(0, 14).map((c) => `<button class="${c.id === chosen ? 'on' : ''}" data-act="pickCat" data-id="${c.id}">${sug.includes(c) ? '★ ' : ''}${esc(c.name)}</button>`).join('')
     + `<button class="${s.catId === 'ASK' ? 'on' : ''}" data-act="pickCat" data-id="ASK">Not sure – ask manager</button>`;
@@ -704,7 +837,10 @@ ACT.doSignup = async () => {
   afterLogin();
 };
 ACT.recheck = () => afterLogin();
-ACT.signOut = async () => { await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
+ACT.signOut = async () => {
+  if (!confirm('Logout from this phone? · इस फ़ोन से लॉगआउट करें?')) return;
+  if (S.sheet) closeSheet(true);
+  await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
 
 // ---- staff chat
 ACT.chatDay = async (el) => {
@@ -731,18 +867,22 @@ ACT.saveEntry = async (el) => {
   const s = S.sheet, r = S.route;
   const amount = num(s.amount);
   if (!(amount > 0)) return toast('Enter amount · रकम डालें');
+  if (s.billBusy) return toast('Wait — reading bill… · बिल पढ़ रहे हैं');
+  const billTotal = s.bill ? Number(s.bill.total ?? s.bill.items_total ?? 0) : 0;
+  if (billTotal && Math.abs(billTotal - amount) > 1 && !confirm(`Bill total is ${inr(billTotal)} but amount is ${inr(amount)}. Save anyway? · फिर भी सेव करें?`)) return;
   el.disabled = true;
   try {
     if (s.editId) {
       const patch = { amount, mode: s.kind === 'expense' ? s.mode : undefined };
       if (s.kind === 'expense' && s.catId) { patch.category_id = s.catId; patch.needs_review = false; }
       Object.keys(patch).forEach((k) => patch[k] === undefined && delete patch[k]);
-      const { error } = await sb.from('entries').update(patch).eq('id', s.editId);
+      const { data: upd, error } = await sb.from('entries').update(patch).eq('id', s.editId).select('id,outlet_id,date').single();
       if (error) throw error;
+      if (s.bill && s.billBlob) { try { await attachBill(upd, s); } catch (e) { toast('Saved, but bill photo failed: ' + (e.message || e), 5000); } }
     } else if (s.isNewItem) {
       const name = (s.name || '').trim();
       if (!name) { el.disabled = false; return toast('Type what it is for · नाम लिखें'); }
-      let catId = s.catId === 'ASK' ? (S.cats.find((c) => c.name === 'Other')?.id || null) : (s.catId || suggestCats(name).sug[0]?.id);
+      let catId = s.catId === 'ASK' ? (S.cats.find((c) => c.name === 'Other')?.id || null) : (s.catId || suggestCats(catText(s)).sug[0]?.id);
       if (!catId) { el.disabled = false; return toast('Choose a category · श्रेणी चुनें'); }
       // Save as a button for next time (same name at this outlet → reuse)
       let item = S.items.find((i) => i.label.toLowerCase() === name.toLowerCase() && (!i.outlet_id || i.outlet_id === r.outletId));
@@ -753,11 +893,13 @@ ACT.saveEntry = async (el) => {
         }).select().single();
         if (!error && data) { S.items.push(data); item = data; }
       }
-      await saveEntry({ day_id: r.dayId, kind: 'expense', mode: s.mode, category_id: catId, quick_item_id: item?.id || null,
-        label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin() });
+      const row = { day_id: r.dayId, kind: 'expense', mode: s.mode, category_id: catId, quick_item_id: item?.id || null,
+        label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin() };
+      await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
     } else {
-      await saveEntry({ day_id: r.dayId, kind: s.kind, sub: s.sub, mode: s.mode, category_id: s.catId, party_id: s.partyId,
-        quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button' });
+      const row = { day_id: r.dayId, kind: s.kind, sub: s.sub, mode: s.mode, category_id: s.catId, party_id: s.partyId,
+        quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button' };
+      await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
     }
     S.draft = '';
     closeSheet();
@@ -767,7 +909,21 @@ ACT.saveEntry = async (el) => {
 ACT.editEntry = async (el) => {
   const { data: e, error } = await sb.from('entries').select('*').eq('id', el.dataset.id).single();
   if (error) return fail(error);
-  openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, amount: String(Number(e.amount)), name: e.label });
+  let hasBill = false;
+  try { const { data: b } = await sb.from('bills').select('id').eq('entry_id', e.id).limit(1); hasBill = !!(b && b.length); } catch {}
+  openSheet({ type: 'entry', editId: e.id, label: e.label, kind: e.kind, sub: e.sub, mode: e.mode, catId: e.category_id, partyId: e.party_id, amount: String(Number(e.amount)), name: e.label, hasBill });
+};
+ACT.billPick = (el) => { const i = document.getElementById(el.dataset.src); if (i) { i.value = ''; i.click(); } };
+ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billErr: null }); renderSheet(); };
+ACT.viewBill = async (el) => {
+  const { data: bills, error } = await sb.from('bills').select('*').eq('entry_id', el.dataset.entry).order('created_at', { ascending: false }).limit(1);
+  if (error) return fail(error);
+  const bill = bills?.[0]; if (!bill) return toast('No bill photo');
+  const [{ data: items }, signed] = await Promise.all([
+    sb.from('bill_items').select('*').eq('bill_id', bill.id).order('sort'),
+    bill.image_path ? sb.storage.from('bills').createSignedUrl(bill.image_path, 600) : Promise.resolve({ data: null }),
+  ]);
+  openSheet({ type: 'billView', bill: { ...bill, bill_date: bill.bill_date || '' }, items: items || [], url: signed?.data?.signedUrl || null });
 };
 ACT.deleteEntry = async () => {
   if (!confirm('Delete this entry? · यह एंट्री हटाएँ?')) return;
@@ -812,12 +968,12 @@ ACT.confirmClose = async (el) => {
   if (error) { el.disabled = false; return fail(error); }
   closeSheet(); toast('Sent to manager ✓ · मैनेजर को भेज दिया'); render();
 };
-ACT.staffMenu = () => openSheet({
-  type: 'form', title: S.profile.name || 'Menu', fields: [], saveLabel: 'Turn on alerts · अलर्ट चालू करें',
-  hint: `DayClose v${APP_VERSION} · ${S.profile.login_id}`,
-  onSave: async () => { await ACT.enableAlerts(); },
-  onDelete: async () => { closeSheet(); ACT.signOut(); }, deleteLabel: 'Logout',
-});
+ACT.staffMenu = () => openSheet({ type: 'staffMenu' });
+SHEETS.staffMenu = () => `<div class="sheet-head"><div class="t">${esc(S.profile.name || 'Menu')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  <button class="btn teal" data-act="staffCount">Stock count · स्टॉक गिनती</button>
+  <button class="btn ghost" data-act="enableAlerts">Turn on alerts · अलर्ट चालू करें</button>
+  <button class="btn danger" data-act="signOut">Logout · लॉगआउट (change phone / outlet)</button>
+  <div class="small muted center">DayClose v${APP_VERSION} · ${esc(S.profile.login_id)}</div>`;
 
 // ---- admin home / match
 ACT.homeDay = (el) => { const d = addDays(S.route.date || todayIST(), Number(el.dataset.n)); if (d <= todayIST()) go('home', { date: d }, true); };
@@ -882,6 +1038,19 @@ ACT.csvEntries = () => {
   ]);
 };
 
+ACT.csvBills = async () => {
+  const R = S._report; if (!R) return;
+  let q = sb.from('bill_items').select('*').gte('date', R.from).lte('date', R.to).order('date').limit(20000);
+  const o = $('#r_outlet')?.value; if (o) q = q.eq('outlet_id', o);
+  const { data, error } = await q;
+  if (error) return fail(error);
+  if (!data.length) return toast('No bill items in this range');
+  downloadCSV(`DayClose_bill_items_${R.from}_to_${R.to}.csv`, [
+    ['Date', 'Outlet', 'Party', 'Item', 'Qty', 'Unit', 'Rate', 'Amount'],
+    ...data.map((i) => [i.date, outletById(i.outlet_id)?.name, i.party_name, i.name, i.qty, i.unit, i.rate, i.amount]),
+  ]);
+};
+
 // ---- wallet
 ACT.topup = (el) => openSheet({
   type: 'form', title: `Wallet · ${outletById(el.dataset.id).name}`,
@@ -897,6 +1066,28 @@ ACT.topup = (el) => openSheet({
     if (error) throw error;
   },
 });
+
+ACT.editWallet = async (el) => {
+  const { data: t, error } = await sb.from('wallet_txns').select('*').eq('id', el.dataset.id).single();
+  if (error) return fail(error);
+  openSheet({
+    type: 'form', title: `Edit · ${outletById(t.outlet_id)?.name || 'Wallet'}`,
+    fields: [
+      { key: 'amt', label: 'Amount (₹) — minus (−) means taken back', type: 'number', value: Number(t.amount), money: true },
+      { key: 'date', label: 'Date', type: 'date', value: t.date },
+      { key: 'note', label: 'Note', value: t.note || '' },
+    ],
+    onSave: async (v) => {
+      if (!v.amt) throw new Error('Enter amount');
+      const { error: e2 } = await sb.from('wallet_txns').update({ amount: v.amt, date: v.date || t.date, note: v.note || null }).eq('id', t.id);
+      if (e2) throw e2;
+    },
+    onDelete: async () => {
+      if (!confirm('Delete this wallet entry?')) throw new Error('Cancelled');
+      const { error: e3 } = await sb.from('wallet_txns').delete().eq('id', t.id); if (e3) throw e3;
+    },
+  });
+};
 
 // ---- settings
 ACT.setTab = (el) => go('settings', { tab: el.dataset.tab }, true);
@@ -1048,6 +1239,379 @@ CHG.setComp = async (el) => {
   S.settings.comp_in_petpooja = el.checked; toast('Saved ✓');
 };
 
+// =====================================================================
+// STOCK: price list (Restokk + invoice photos + manual) and month-end count
+// =====================================================================
+const monthEndHint = (d) => { const t = new Date(d + 'T00:00:00Z'); const next = new Date(t); next.setUTCDate(t.getUTCDate() + 1); return next.getUTCDate() === 1 || t.getUTCDate() === 1; };
+const groupOf = (outletId) => outletById(outletId)?.price_group || outletById(outletId)?.code;
+const groupLabel = (g) => { const os = S.outlets.filter((o) => o.price_group === g).map((o) => o.name); return os.length ? `${g} (${os.join(' + ')})` : g; };
+
+async function openCount(outletId, date, replace = false, swap = false) {
+  const { data, error } = await sb.rpc('open_count', { p_outlet: outletId, p_date: date });
+  if (error) return fail(error);
+  go('count', { countId: data.id, outletId }, replace, swap);
+}
+
+// ---------- Admin: Stock tab ----------
+VIEWS.stock = async (r) => {
+  const date = r.date || todayIST();
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const [cq, pq, lastQ, recentQ] = await Promise.all([
+    sb.from('stock_counts').select('*').eq('count_date', date),
+    sb.from('prices').select('price_group,source'),
+    sb.from('admin_settings').select('value').eq('key', 'restokk_last_import').maybeSingle(),
+    sb.from('stock_counts').select('*').order('count_date', { ascending: false }).limit(20),
+  ]);
+  for (const x of [cq, pq, recentQ]) if (x.error) throw x.error;
+  const byOutlet = Object.fromEntries(cq.data.map((c) => [c.outlet_id, c]));
+  const groups = [...new Set(outlets.map((o) => o.price_group || o.code))];
+  const pc = (g, src) => pq.data.filter((p) => p.price_group === g && (!src || p.source === src)).length;
+  const linked = outlets.filter((o) => o.restokk_party).length;
+  return `<div class="screen wide">
+    <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Stock</div><div class="t2">Month-end count and price list</div></div></div>
+    <div class="body">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <h3 style="margin:0">Stock count · ${esc(fmtDate(date))}</h3>
+          <input class="in" type="date" id="st_date" value="${date}" style="width:auto;height:44px" data-change="stockDate">
+        </div>
+        <div class="tiles" style="margin-top:12px">${outlets.map((o) => {
+          const c = byOutlet[o.id];
+          return `<button class="tile" data-act="openCountTile" data-id="${o.id}">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="name">${esc(o.name)}</span>${c ? `<span class="badge st-${c.status === 'locked' ? 'locked' : c.status === 'submitted' ? 'submitted' : 'open'}">${esc(c.status === 'draft' ? 'Counting' : c.status === 'submitted' ? 'Submitted' : 'Locked')}</span>` : '<span class="badge st-open">Not started</span>'}</div>
+            ${c && c.total_value != null ? `<div class="big">${inr(c.total_value)}</div><div class="sub">${c.item_count || 0} items${c.unpriced ? ` · <b style="color:var(--short)">${c.unpriced} without price</b>` : ''}</div>` : `<div class="sub">Tap to ${o.staff_entry ? 'see / start' : 'count'}</div>`}
+          </button>`; }).join('')}</div>
+      </div>
+      <div class="card">
+        <h3>Price list</h3>
+        <div class="tablewrap"><table><thead><tr><th>Price group</th><th>Store</th><th>Invoices</th><th>Manual</th><th>Total</th></tr></thead><tbody>
+          ${groups.map((g) => `<tr data-act="openPrices" data-g="${esc(g)}" style="cursor:pointer"><td>${esc(groupLabel(g))}</td><td>${pc(g, 'store')}</td><td>${pc(g, 'bill')}</td><td>${pc(g, 'manual')}</td><td><b>${pc(g)}</b></td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="small muted" style="margin:8px 0">Restokk: ${linked ? `${linked} outlet(s) linked` : 'not linked yet'}${lastQ.data?.value ? ' · last update ' + esc(new Date(lastQ.data.value).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' })) : ''}</div>
+        <div class="btnrow">
+          <button class="btn teal" data-act="importRestokk">Update Store prices from Restokk</button>
+          <button class="btn ghost" data-act="openScan">Scan supplier invoices</button>
+          <button class="btn ghost" data-act="restokkSetup">Restokk link setup</button>
+        </div>
+      </div>
+      <div class="card"><h3>Recent counts</h3><div class="list">${recentQ.data.map((c) => `<button class="li" data-act="openCountId" data-id="${c.id}" data-outlet="${c.outlet_id}">
+        <div class="grow"><div class="t">${esc(outletById(c.outlet_id)?.name || '')} · ${esc(fmtDate(c.count_date))}</div><div class="s">${esc(c.status)} · ${c.item_count || 0} items</div></div>
+        <div class="a">${c.total_value != null ? inr(c.total_value) : '—'}</div></button>`).join('') || '<div class="muted small">No counts yet</div>'}</div></div>
+    </div>
+    ${adminNav('stock')}
+  </div>`;
+};
+
+// ---------- Count screen (staff + admin) ----------
+VIEWS.count = async (r) => {
+  const admin = isAdmin();
+  let { data: c, error } = await sb.from('stock_counts').select('*').eq('id', r.countId).single();
+  if (error) throw error;
+  if (admin && c.status !== 'locked') { const v = await sb.rpc('value_count', { p_count: c.id }); if (!v.error && v.data) c = v.data; }
+  const g = groupOf(c.outlet_id);
+  const since = addDays(todayIST(), -120);
+  const [lq, pq] = await Promise.all([
+    sb.from('stock_count_lines').select('*').eq('count_id', c.id),
+    sb.from('prices').select('*').eq('price_group', g).eq('in_count', true),
+  ]);
+  if (lq.error) throw lq.error; if (pq.error) throw pq.error;
+  const lines = Object.fromEntries(lq.data.map((l) => [l.item_key, l]));
+  const priceMap = Object.fromEntries(pq.data.map((p) => [p.item_key, p]));
+  const keys = new Set([...pq.data.filter((p) => p.source !== 'store' || !p.last_date || p.last_date >= since).map((p) => p.item_key), ...Object.keys(lines)]);
+  const rows = [...keys].map((k) => {
+    const l = lines[k], p = priceMap[k];
+    return { k, name: l?.name || p?.name || k, hi: l?.name_hi || p?.name_hi || '', unit: l?.unit || p?.unit || '', qty: l?.qty, rate: l?.rate ?? p?.rate, value: l?.value, fixed: l?.rate_fixed, src: p?.source || 'new', sort: p?.sort ?? 100 };
+  });
+  const q = (S.countSearch || '').toLowerCase().trim();
+  const shown = rows.filter((x) => !q || x.name.toLowerCase().includes(q) || x.hi.includes(q)).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+  const editable = c.status === 'draft' || (admin && c.status !== 'locked');
+  const counted = rows.filter((x) => x.qty != null && Number(x.qty) !== 0).length;
+  S._count = { c, rows: Object.fromEntries(rows.map((x) => [x.k, x])) };
+  const outlet = outletById(c.outlet_id);
+  const st = c.status === 'draft' ? 'Counting · गिनती चालू' : c.status === 'submitted' ? 'Submitted · भेजा गया' : 'Locked';
+  return `<div class="screen ${admin ? 'wide' : ''}">
+    <div class="topbar">
+      <button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">Stock count · ${esc(outlet?.name || '')}</div><div class="t2">${esc(fmtDate(c.count_date))} · ${esc(st)}</div></div>
+    </div>
+    <div class="summary">
+      <div><div class="k">Items counted · गिने</div><div class="v">${counted} / ${rows.length}</div></div>
+      ${admin ? `<div class="s"><div class="k">Stock value</div><div class="v">${inr(c.total_value || 0)}</div></div>
+      <div><div class="k">Without price</div><div class="v" style="color:${c.unpriced ? 'var(--short)' : 'inherit'}">${c.unpriced || 0}</div></div>` : ''}
+    </div>
+    <div style="padding:10px 12px 0;display:flex;gap:8px">
+      <label for="cnt_q" class="hidden">Search item</label>
+      <input class="in" id="cnt_q" placeholder="Search item · सामान खोजें" value="${esc(S.countSearch || '')}" style="height:46px" autocomplete="off">
+      ${editable ? `<button class="btn ghost sm" data-act="addCountItem">+ Item</button>` : ''}
+    </div>
+    <div class="body" style="gap:0">
+      ${!rows.length ? `<div class="banner b-note">No items yet. ${admin ? 'Update prices from Restokk / scan invoices first, or add items with "+ Item".' : 'Tap "+ Item" to add what you have.'}</div>` : ''}
+      <div class="card" style="padding:4px 12px"><div class="list">${shown.map((x) => `
+        <div class="li cnt-row">
+          <div class="grow"><div class="t">${esc(x.hi || x.name)}</div><div class="s">${x.hi ? esc(x.name) + ' · ' : ''}${esc(x.unit || '')}${admin ? ` · ${x.rate != null ? inr(x.rate) + '/' + esc(x.unit || 'unit') : '<b style="color:var(--short)">no price</b>'}` : ''}</div></div>
+          ${admin ? `<button class="btn ghost sm" data-act="countRate" data-k="${esc(x.k)}" ${editable ? '' : 'disabled'}>${x.qty ? inr((Number(x.qty) || 0) * (Number(x.rate) || 0)) : 'Rate'}</button>` : ''}
+          <label class="hidden" for="q_${esc(x.k)}">Quantity of ${esc(x.name)}</label>
+          <input class="in qtybox" id="q_${esc(x.k)}" type="number" inputmode="decimal" step="any" data-qty="${esc(x.k)}" value="${x.qty ?? ''}" placeholder="0" ${editable ? '' : 'disabled'}>
+        </div>`).join('')}</div></div>
+    </div>
+    <div class="inputbar" style="background:#fff;border-top:1px solid var(--line);padding-top:10px">
+      ${c.status === 'draft' ? `<button class="btn teal" data-act="submitCount">Submit count · गिनती भेजें</button>` : ''}
+      ${admin && c.status === 'submitted' ? `<button class="btn ghost" data-act="countStatus" data-s="draft">Reopen for staff</button><button class="btn" data-act="countStatus" data-s="locked">Lock count</button>` : ''}
+      ${admin && c.status === 'locked' ? `<button class="btn ghost" data-act="countStatus" data-s="submitted">Unlock</button><button class="btn ghost" data-act="csvCount">Excel (CSV)</button>` : ''}
+      ${admin && c.status === 'submitted' ? `<button class="btn ghost" data-act="csvCount">Excel (CSV)</button>` : ''}
+      ${!admin && c.status !== 'draft' ? `<div class="banner b-ok" style="flex:1;text-align:center">Count sent to manager ✓</div>` : ''}
+    </div>
+  </div>`;
+};
+
+async function saveQty(k, val) {
+  const C = S._count; if (!C) return;
+  const x = C.rows[k]; if (!x) return;
+  const qty = val === '' ? null : num(val);
+  const { error } = await sb.from('stock_count_lines').upsert({
+    count_id: C.c.id, outlet_id: C.c.outlet_id, item_key: k, name: x.name, name_hi: x.hi || null, unit: x.unit || null, qty, sort: x.sort,
+  }, { onConflict: 'count_id,item_key' });
+  if (error) return fail(error);
+  x.qty = qty;
+}
+ACT.openCountTile = (el) => openCount(el.dataset.id, S.route.date || todayIST());
+ACT.openCountId = (el) => go('count', { countId: el.dataset.id, outletId: el.dataset.outlet });
+ACT.staffCount = () => {
+  if (S.sheet) { closeSheet(true); return openCount(S.profile.outlet_id, todayIST(), false, true); }  // from the ⋮ menu
+  openCount(S.profile.outlet_id, todayIST());
+};
+ACT.addCountItem = () => openSheet({
+  type: 'form', title: 'Add item · सामान जोड़ें',
+  fields: [
+    { key: 'name', label: 'Item name · नाम', autofocus: true },
+    { key: 'unit', label: 'Unit (kg, pkt, pcs, ltr…)', value: 'pcs' },
+    { key: 'qty', label: 'Quantity · मात्रा', type: 'number' },
+    ...(isAdmin() ? [{ key: 'rate', label: 'Rate per unit (₹) — also saved to the price list', type: 'number' }] : []),
+  ],
+  saveLabel: 'Add · जोड़ें',
+  onSave: async (v) => {
+    if (!v.name) throw new Error('Type the item name');
+    const C = S._count, k = v.name.toLowerCase().trim();
+    if (isAdmin() && v.rate) {
+      const { error: pe } = await sb.from('prices').upsert({ price_group: groupOf(C.c.outlet_id), item_key: k, name: v.name, unit: v.unit || null, rate: v.rate, source: 'manual', last_date: todayIST(), updated_at: new Date().toISOString() }, { onConflict: 'price_group,item_key' });
+      if (pe) throw pe;
+    }
+    const { error } = await sb.from('stock_count_lines').upsert({ count_id: C.c.id, outlet_id: C.c.outlet_id, item_key: k, name: v.name, unit: v.unit || null, qty: v.qty, sort: 90 }, { onConflict: 'count_id,item_key' });
+    if (error) throw error;
+  },
+});
+ACT.countRate = (el) => {
+  const C = S._count, x = C.rows[el.dataset.k];
+  openSheet({
+    type: 'form', title: x.name,
+    fields: [
+      { key: 'rate', label: `Rate per ${x.unit || 'unit'} (₹)`, type: 'number', value: x.rate ?? '', money: true, autofocus: true },
+      { key: 'save', label: 'Also update the price list', type: 'check', value: true },
+    ],
+    hint: x.src === 'store' ? 'This price comes from Store invoices (Restokk).' : x.src === 'bill' ? 'This price comes from a supplier invoice photo.' : '',
+    onSave: async (v) => {
+      if (v.rate == null) throw new Error('Enter a rate');
+      const { error } = await sb.from('stock_count_lines').upsert({ count_id: C.c.id, outlet_id: C.c.outlet_id, item_key: x.k, name: x.name, name_hi: x.hi || null, unit: x.unit || null, qty: x.qty ?? null, rate: v.rate, rate_fixed: !v.save, rate_source: 'manual', sort: x.sort }, { onConflict: 'count_id,item_key' });
+      if (error) throw error;
+      if (v.save) {
+        const { error: pe } = await sb.from('prices').upsert({ price_group: groupOf(C.c.outlet_id), item_key: x.k, name: x.name, name_hi: x.hi || null, unit: x.unit || null, rate: v.rate, source: 'manual', last_date: todayIST(), updated_at: new Date().toISOString() }, { onConflict: 'price_group,item_key' });
+        if (pe) throw pe;
+      }
+    },
+  });
+};
+ACT.submitCount = async (el) => {
+  const C = S._count;
+  const counted = Object.values(C.rows).filter((x) => x.qty != null && Number(x.qty) !== 0).length;
+  if (!counted) return toast('Enter at least one quantity · मात्रा डालें');
+  if (!confirm(`Send stock count (${counted} items) to manager? · मैनेजर को भेजें?`)) return;
+  el.disabled = true;
+  const { error } = await sb.rpc('submit_count', { p_count: C.c.id });
+  if (error) { el.disabled = false; return fail(error); }
+  toast('Count sent ✓ · गिनती भेज दी'); refresh();
+};
+ACT.countStatus = async (el) => {
+  const { error } = await sb.rpc('set_count_status', { p_count: S._count.c.id, p_status: el.dataset.s });
+  if (error) return fail(error);
+  refresh();
+};
+ACT.csvCount = () => {
+  const C = S._count;
+  const rows = Object.values(C.rows).filter((x) => x.qty != null && Number(x.qty) !== 0).sort((a, b) => a.name.localeCompare(b.name));
+  downloadCSV(`DayClose_stock_${outletById(C.c.outlet_id)?.name}_${C.c.count_date}.csv`, [
+    ['Item', 'Hindi', 'Unit', 'Qty', 'Rate', 'Value', 'Price from'],
+    ...rows.map((x) => [x.name, x.hi, x.unit, x.qty, x.rate, Math.round((Number(x.qty) || 0) * (Number(x.rate) || 0) * 100) / 100, x.src]),
+    ['', '', '', '', 'Total', C.c.total_value],
+  ]);
+};
+CHG.stockDate = (el) => go('stock', { date: el.value || todayIST() }, true);
+
+// ---------- Price list ----------
+VIEWS.prices = async (r) => {
+  const g = r.g;
+  const { data, error } = await sb.from('prices').select('*').eq('price_group', g).order('name');
+  if (error) throw error;
+  const q = (S.priceSearch || '').toLowerCase();
+  const list = data.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.name_hi || '').includes(q));
+  const srcLabel = { store: 'Store', bill: 'Invoice', manual: 'Manual' };
+  return `<div class="screen wide">
+    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">Price list · ${esc(groupLabel(g))}</div><div class="t2">${data.length} items</div></div></div>
+    <div class="body">
+      <div class="btnrow"><input class="in" id="pr_q" placeholder="Search" value="${esc(S.priceSearch || '')}" style="flex:3;height:46px" autocomplete="off"><button class="btn teal sm" data-act="editPrice" data-g="${esc(g)}">+ Add item</button></div>
+      <div class="card"><div class="tablewrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Rate</th><th class="l">From</th><th>Date</th><th>On count</th></tr></thead><tbody>
+        ${list.map((p) => `<tr data-act="editPrice" data-g="${esc(g)}" data-id="${p.id}" style="cursor:pointer"><td>${esc(p.name)}${p.name_hi ? `<div class="small muted">${esc(p.name_hi)}</div>` : ''}</td><td>${esc(p.unit || '')}</td><td><b>${p.rate != null ? inr(p.rate) : '—'}</b></td><td class="l">${esc(srcLabel[p.source] || p.source)}${p.source_ref ? `<div class="small muted">${esc(p.source_ref)}</div>` : ''}</td><td>${p.last_date ? esc(fmtDate(p.last_date)) : ''}</td><td>${p.in_count ? '✓' : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No prices yet</td></tr>'}
+      </tbody></table></div></div>
+    </div>
+  </div>`;
+};
+ACT.openPrices = (el) => { S.priceSearch = ''; go('prices', { g: el.dataset.g }); };
+ACT.editPrice = async (el) => {
+  const g = el.dataset.g;
+  let p = { in_count: true, sort: 100 };
+  if (el.dataset.id) { const { data, error } = await sb.from('prices').select('*').eq('id', el.dataset.id).single(); if (error) return fail(error); p = data; }
+  openSheet({
+    type: 'form', title: p.id ? p.name : 'New item',
+    fields: [
+      { key: 'name', label: 'Item name', value: p.name, autofocus: !p.id },
+      { key: 'name_hi', label: 'Hindi name (shown to staff)', value: p.name_hi },
+      { key: 'unit', label: 'Unit (kg, pkt, pcs…) — staff count in this unit', value: p.unit },
+      { key: 'rate', label: 'Rate per unit (₹)', type: 'number', value: p.rate, money: true },
+      { key: 'sort', label: 'Order on count list (small = first)', type: 'number', value: p.sort },
+      { key: 'in_count', label: 'Show on stock count list', type: 'check', value: p.in_count },
+    ],
+    hint: p.id && p.source !== 'manual' ? `Now from ${p.source === 'store' ? 'Store invoice (Restokk)' : 'supplier invoice photo'}${p.source_ref ? ' · ' + p.source_ref : ''}. Changing the rate makes it a manual price until a newer invoice arrives.` : '',
+    onSave: async (v) => {
+      if (!v.name) throw new Error('Name needed');
+      const rateChanged = Number(v.rate) !== Number(p.rate);
+      const row = { price_group: g, item_key: v.name.toLowerCase().trim(), name: v.name, name_hi: v.name_hi || null, unit: v.unit || null, rate: v.rate, sort: v.sort ?? 100, in_count: v.in_count, updated_at: new Date().toISOString(),
+        ...(rateChanged || !p.id ? { source: 'manual', source_ref: null, last_date: todayIST() } : {}) };
+      const { error } = p.id ? await sb.from('prices').update(row).eq('id', p.id) : await sb.from('prices').insert(row);
+      if (error) throw error;
+    },
+    onDelete: p.id ? async () => { if (!confirm('Delete this item from the price list?')) throw new Error('Cancelled'); const { error } = await sb.from('prices').delete().eq('id', p.id); if (error) throw error; } : null,
+  });
+};
+
+// ---------- Restokk link ----------
+async function restokkCall(fn, body) {
+  if (!CONFIG.RESTOKK_URL || !CONFIG.RESTOKK_KEY) throw new Error('Restokk address missing in config.js');
+  const res = await fetch(`${CONFIG.RESTOKK_URL}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: { apikey: CONFIG.RESTOKK_KEY, Authorization: `Bearer ${CONFIG.RESTOKK_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok) {
+    const m = j?.message || `Restokk error ${res.status}`;
+    throw new Error(/wrong dayclose key/i.test(m) ? 'Wrong Restokk key — check Restokk link setup' : /could not find the function/i.test(m) ? 'Run update 25 in Restokk first' : m);
+  }
+  return j;
+}
+async function restokkKey() {
+  const { data } = await sb.from('admin_settings').select('value').eq('key', 'restokk_key').maybeSingle();
+  return data?.value || '';
+}
+ACT.restokkSetup = async () => {
+  const key = await restokkKey();
+  openSheet({
+    type: 'form', title: 'Restokk link · step 1',
+    fields: [{ key: 'key', label: 'DayClose key (shown after running update 25 in Restokk)', value: key, autofocus: !key }],
+    hint: 'Only owner/manager can see this key.', saveLabel: 'Next',
+    onSave: async (v) => {
+      if (!v.key) throw new Error('Paste the key');
+      const parties = await restokkCall('dayclose_parties', { p_key: v.key });
+      const { error } = await sb.from('admin_settings').upsert({ key: 'restokk_key', value: v.key });
+      if (error) throw error;
+      setTimeout(() => restokkStep2(parties), 350);
+    },
+  });
+};
+function restokkStep2(parties) {
+  const opts = [['', '— none (no Store prices) —'], ...parties.map((p) => [p.party, `${p.party} · last bill ${fmtDate(p.last_bill)}`])];
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  openSheet({
+    type: 'form', title: 'Restokk link · step 2',
+    fields: outlets.map((o) => ({ key: 'o_' + o.id, label: `${o.name} gets Store goods billed to:`, type: 'select', options: opts, value: o.restokk_party || '' })),
+    hint: 'Camp and Kondhwa share one Pune invoice: choose the same party for both. They also share one price list.',
+    saveLabel: 'Save & update prices',
+    onSave: async (v) => {
+      for (const o of outlets) {
+        const val = v['o_' + o.id] || null;
+        if ((o.restokk_party || null) !== val) { const { error } = await sb.from('outlets').update({ restokk_party: val }).eq('id', o.id); if (error) throw error; }
+      }
+      await loadRef();
+      setTimeout(() => ACT.importRestokk(), 300);
+    },
+  });
+}
+ACT.importRestokk = async (el) => {
+  const key = await restokkKey();
+  if (!key) return ACT.restokkSetup();
+  const parties = [...new Set(S.outlets.map((o) => o.restokk_party).filter(Boolean))];
+  if (!parties.length) return ACT.restokkSetup();
+  if (el) el.disabled = true;
+  toast('Getting prices from Restokk…', 1500);
+  try {
+    const rows = await restokkCall('dayclose_prices', { p_key: key, p_parties: parties, p_days: 120 });
+    const { data, error } = await sb.rpc('import_store_prices', { p_rows: rows });
+    if (error) throw error;
+    toast(`Store prices updated ✓ (${rows.length} items)`, 3500);
+    refresh();
+  } catch (e) { fail(e); } finally { if (el) el.disabled = false; }
+};
+
+// ---------- Monthly supplier invoice scan ----------
+VIEWS.scan = async () => {
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const sel = S.scanOutlet || outlets[0]?.id;
+  const jobs = S.scanJobs || [];
+  return `<div class="screen wide">
+    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">Scan supplier invoices</div><div class="t2">Prices from local suppliers' bills</div></div></div>
+    <div class="body">
+      <div class="card">
+        <label class="f" for="scan_outlet">Bills are for</label>
+        <select class="in" id="scan_outlet" data-change="scanOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)} — price list ${esc(groupLabel(o.price_group || o.code))}</option>`).join('')}</select>
+        <div class="seg" style="margin-top:10px">
+          <button data-act="billPick" data-src="scancam">📷 Take photo</button>
+          <button data-act="billPick" data-src="scangal">Choose photos</button>
+        </div>
+        <input type="file" accept="image/*" capture="environment" id="scancam" class="hidden">
+        <input type="file" accept="image/*" multiple id="scangal" class="hidden">
+        <div class="small muted" style="margin-top:8px">One bill per photo. Flat, bright, whole bill in the frame. Each bill's items update the price list.</div>
+      </div>
+      ${jobs.map((j, i) => `<div class="card">
+        <div style="display:flex;justify-content:space-between;gap:8px"><b>Photo ${jobs.length - i}</b><span class="small muted">${esc(j.fileName || '')}</span></div>
+        ${j.state === 'reading' ? `<div class="billcard reading"><div class="spin"></div>Reading… · पढ़ रहे हैं</div>` : ''}
+        ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="seg"><button data-act="billPick" data-src="scancam">📷 Retake</button></div>` : ''}
+        ${j.state === 'saved' ? billCardHtml(j.bill, null) + `<div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items added to the price list</div>` : ''}
+      </div>`).join('')}
+    </div>
+  </div>`;
+};
+ACT.openScan = () => go('scan');
+CHG.scanOutlet = (el) => { S.scanOutlet = el.value; };
+async function scanFiles(files) {
+  const outletId = S.scanOutlet || S.outlets.find((o) => o.kind === 'outlet')?.id;
+  S.scanJobs = S.scanJobs || [];
+  for (const f of files) {
+    const job = { state: 'reading', fileName: f.name };
+    S.scanJobs.unshift(job); render();
+    try {
+      const { blob, b64 } = await compressImage(f);
+      const { data, error } = await sb.functions.invoke('read-bill', { body: { image: b64, mime: 'image/jpeg' } });
+      if (error) { let m = error.message; try { const j = await error.context?.json?.(); if (j?.error) m = j.error; } catch {} if (/not found|404|failed to send/i.test(m)) m = 'Bill reader is not set up yet (read-bill function + Gemini key).'; throw new Error(m); }
+      if (data?.error) throw new Error(data.error);
+      if (!data.usable) throw new Error((BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + '. Please retake.');
+      if (!data.items?.length) throw new Error('No item lines with prices found on this bill.');
+      await attachBill({ id: null, outlet_id: outletId, date: validDate(data.bill_date) || todayIST() }, { bill: data, billBlob: blob, partyId: null });
+      Object.assign(job, { state: 'saved', bill: data });
+    } catch (e) { Object.assign(job, { state: 'error', msg: isNetErr(e) ? 'No internet · इंटरनेट नहीं है' : e.message }); }
+    if (S.route.name === 'scan') render();
+  }
+}
+
 // ---------------------------------------------------------------- events
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
@@ -1056,6 +1620,9 @@ document.addEventListener('click', (ev) => {
   if (fn) { ev.preventDefault(); Promise.resolve(fn(el, ev)).catch(fail); }
 });
 document.addEventListener('change', (ev) => {
+  if (ev.target.id === 'billcam' || ev.target.id === 'billgal') { processBill(ev.target.files?.[0]); return; }
+  if (ev.target.id === 'scancam' || ev.target.id === 'scangal') { const fs = [...(ev.target.files || [])]; if (fs.length) scanFiles(fs); return; }
+  if (ev.target.dataset?.qty !== undefined && ev.target.dataset.qty) { saveQty(ev.target.dataset.qty, ev.target.value); return; }
   const el = ev.target.closest('[data-change]');
   if (el && CHG[el.dataset.change]) CHG[el.dataset.change](el);
   const m = ev.target.closest('[data-model]');
@@ -1067,6 +1634,11 @@ document.addEventListener('input', (ev) => {
     S.sheet[m.dataset.model] = m.value;
     if (m.dataset.model === 'name' && $('#catchips')) { if (S.sheet.catId !== 'ASK') S.sheet.catId = null; $('#catchips').innerHTML = catChipsHtml(S.sheet); }
   }
+  if (ev.target.id === 'cnt_q' || ev.target.id === 'pr_q') {
+    if (ev.target.id === 'cnt_q') S.countSearch = ev.target.value; else S.priceSearch = ev.target.value;
+    clearTimeout(S._srch); const id = ev.target.id;
+    S._srch = setTimeout(async () => { await render(); const i = document.getElementById(id); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 350);
+  }
   if (ev.target.id === 'freetext') {
     const had = S.draft.trim(); S.draft = ev.target.value;
     if (!!had !== !!S.draft.trim()) { const b = $('#micbtn'); if (b) b.innerHTML = S.draft.trim() ? ICON.send : ICON.mic; }
@@ -1074,6 +1646,11 @@ document.addEventListener('input', (ev) => {
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter') return;
+  if (ev.target.id === 'cnt_q' || ev.target.id === 'pr_q') {
+    if (ev.target.id === 'cnt_q') S.countSearch = ev.target.value; else S.priceSearch = ev.target.value;
+    clearTimeout(S._srch); const id = ev.target.id;
+    S._srch = setTimeout(async () => { await render(); const i = document.getElementById(id); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 350);
+  }
   if (ev.target.id === 'freetext') { ev.preventDefault(); handleText(ev.target.value, 'text'); }
   else if (ev.target.id === 'lg_pin') { ev.preventDefault(); (S.route.signup ? ACT.doSignup : ACT.doLogin)(); }
   else if (ev.target.id === 'sh_amt') { ev.preventDefault(); $('[data-act="saveEntry"]')?.click(); }
@@ -1083,6 +1660,13 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------------------------------------------------------------- start
+async function billEntrySet(outletId, date) {
+  try {
+    const { data, error } = await sb.from('bills').select('entry_id').eq('outlet_id', outletId).eq('date', date);
+    if (error) return new Set();
+    return new Set((data || []).map((b) => b.entry_id));
+  } catch { return new Set(); }
+}
 async function openChat(outletId, date, replace = false) {
   const { data, error } = await sb.rpc('open_day', { p_outlet: outletId, p_date: date });
   if (error) return fail(error);

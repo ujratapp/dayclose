@@ -12,5 +12,12 @@ export const CONFIG = {
   LOGIN_DOMAIN: 'dayclose.app',
 
   APP_NAME: 'DayClose',
+
+  // Bill photo reading (needs the read-bill function + Gemini key). false = hide the camera button.
+  BILL_SCAN: false,
+
+  // Restokk (ordering app) — to read Store prices for stock valuation. Publishable key is safe here.
+  RESTOKK_URL: 'https://apzbjbkgjkmajbnhsxtj.supabase.co',
+  RESTOKK_KEY: 'sb_publishable_m5ZEf_5uO4jXj6a-fWB2Jw_KuT0pG4X',
   TIMEZONE: 'Asia/Kolkata',
 };

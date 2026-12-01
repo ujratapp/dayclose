@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.4';
+const APP_VERSION = '1.3.5';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -943,8 +943,10 @@ ACT.billUseTotal = (el) => {
   S.sheet.amount = String(v); renderSheet(); toast('Amount set to ' + inr(v));
 };
 ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billErr: null }); renderSheet(); };
+ACT.viewBillId = (el) => ACT.viewBill(el);
 ACT.viewBill = async (el) => {
-  const { data: bills, error } = await sb.from('bills').select('*').eq('entry_id', el.dataset.entry).order('created_at', { ascending: false }).limit(1);
+  const q = sb.from('bills').select('*');
+  const { data: bills, error } = await (el.dataset.id ? q.eq('id', el.dataset.id) : q.eq('entry_id', el.dataset.entry)).order('created_at', { ascending: false }).limit(1);
   if (error) return fail(error);
   const bill = bills?.[0]; if (!bill) return toast('No bill photo');
   const [{ data: items }, signed] = await Promise.all([
@@ -1597,6 +1599,9 @@ VIEWS.scan = async () => {
   const sel = admin ? (S.scanOutlet || outlets[0]?.id) : S.profile.outlet_id;
   S.scanOutlet = sel;
   const jobs = S.scanJobs || [];
+  let rq = sb.from('bills').select('id,party_name,bill_no,bill_date,date,total,adds_up,outlet_id').order('created_at', { ascending: false }).limit(30);
+  if (!admin) rq = rq.eq('outlet_id', S.profile.outlet_id);
+  const { data: recent } = await rq;
   return `<div class="screen wide">
     <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
       <div class="grow"><div class="t1">Scan supplier bills · बिल स्कैन</div><div class="t2">${admin ? "Prices from local suppliers' bills" : 'फोटो लें — पूरा बिल, साफ़ रोशनी'}</div></div></div>
@@ -1618,6 +1623,10 @@ VIEWS.scan = async () => {
         ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="seg"><button data-act="billPick" data-src="scancam">📷 Retake</button></div>` : ''}
         ${j.state === 'saved' ? billCardHtml(j.bill, null, j.bill.adds_up === false ? { act: 'scanUseTotal', attr: `data-i="${i}"` } : null) + `<button class="btn ghost sm" data-act="billFix" data-id="${j.billId}" data-i="${i}">✎ Fix items · सुधारें</button><div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items${isAdmin() ? ' added to the price list' : ' · बिल सेव हो गया'}</div>` : ''}
       </div>`).join('')}
+      <div class="card"><h3>Recent bills · पिछले बिल (tap to view / fix)</h3><div class="list">${(recent || []).map((b) => `<button class="li" data-act="viewBillId" data-id="${b.id}">
+        <div class="grow"><div class="t">${esc(b.party_name || 'Bill')}${b.adds_up === false ? ' <span class="badge st-mismatch">check total</span>' : ''}</div>
+        <div class="s">${admin ? esc(outletById(b.outlet_id)?.name || '') + ' · ' : ''}${b.bill_no ? 'Bill ' + esc(b.bill_no) + ' · ' : ''}${esc(fmtDate(b.bill_date || b.date))}</div></div>
+        <div class="a">${b.total != null ? inr(b.total) : ''}</div></button>`).join('') || '<div class="muted small">No bills yet</div>'}</div></div>
     </div>
   </div>`;
 };

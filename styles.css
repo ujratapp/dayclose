@@ -15,14 +15,16 @@ a{color:var(--teal)}
 .splash{height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#16241E 0%,#0E1512 60%,#070B09 100%);overflow:hidden}
 .splash{transition:opacity .35s ease}.splash.out{opacity:0}
 .splash-in{display:flex;flex-direction:column;align-items:center;gap:14px}
+.splash .brand{width:min(300px,70vw);height:auto;opacity:0;animation:dcBrand 1s .05s cubic-bezier(.2,.7,.2,1) forwards;filter:drop-shadow(0 6px 24px rgba(214,170,40,.35))}
+@keyframes dcBrand{0%{opacity:0;transform:translateY(14px) scale(.94)}100%{opacity:1;transform:none}}
 .splash .title{color:#fff;font-weight:700;font-size:clamp(40px,12vw,72px);letter-spacing:.02em;
-  animation:dcTitle 1.6s cubic-bezier(.2,.7,.2,1) both;text-shadow:0 0 28px rgba(15,118,110,.55)}
-.splash .line{height:2px;width:0;background:linear-gradient(90deg,transparent,#2DD4BF,transparent);animation:dcLine 1.1s .7s ease-out forwards}
-.splash .tag{color:#9FB3A9;font-size:14px;letter-spacing:.06em;opacity:0;animation:dcTag .8s 1s ease-out forwards}
+  animation:dcTitle 1.6s .45s cubic-bezier(.2,.7,.2,1) both;text-shadow:0 0 28px rgba(15,118,110,.55)}
+.splash .line{height:2px;width:0;background:linear-gradient(90deg,transparent,#2DD4BF,transparent);animation:dcLine 1.1s 1.1s ease-out forwards}
+.splash .tag{color:#9FB3A9;font-size:14px;letter-spacing:.06em;opacity:0;animation:dcTag .8s 1.4s ease-out forwards}
 @keyframes dcTitle{0%{opacity:0;filter:blur(18px);letter-spacing:.6em;transform:scale(1.08)}60%{opacity:1;filter:blur(2px)}100%{opacity:1;filter:blur(0);letter-spacing:.02em;transform:scale(1)}}
 @keyframes dcLine{to{width:min(260px,60vw)}}
 @keyframes dcTag{to{opacity:1}}
-@media (prefers-reduced-motion:reduce){.splash .title,.splash .line,.splash .tag{animation:none;opacity:1;filter:none;width:auto}}
+@media (prefers-reduced-motion:reduce){.splash .brand,.splash .title,.splash .line,.splash .tag{animation:none;opacity:1;filter:none;width:auto}}
 .logo{color:#fff;font-weight:700;font-size:28px;letter-spacing:-.02em}
 
 /* ---------- layout ---------- */

@@ -192,3 +192,10 @@ tfoot td{font-weight:700}
 .proofbox{border:1px dashed #CBD5CF;border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .proofbox.need{border-color:#E8A87C;background:#FFF8F2}
 .proofimg{max-height:180px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:#fff}
+
+/* ---------- multi-page bills ---------- */
+.pagesbox{border:1px solid var(--line);border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;background:#FBFCFB}
+.thumbs{display:flex;gap:8px;overflow-x:auto}
+.thumb{position:relative;flex:0 0 auto}
+.thumb img{width:64px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.thumb span{position:absolute;left:4px;top:4px;background:var(--ink);color:#fff;font-size:11px;font-weight:700;border-radius:8px;padding:1px 6px}

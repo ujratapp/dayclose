@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.3.7';
+const APP_VERSION = '1.3.8';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -684,8 +684,28 @@ function billCardHtml(b, enteredAmount, pick) {
     ${b.notes ? `<div class="small muted">${esc(b.notes)}</div>` : ''}
   </div>`;
 }
+function pagesHtml(pages, pre, err) {
+  const n = pages.length;
+  return `<div class="pagesbox">
+    <div class="f">Bill pages · बिल के पेज: ${n}</div>
+    <div class="thumbs">${pages.map((p, k) => `<div class="thumb"><img src="${esc(p.url)}" alt="Page ${k + 1}"><span>${k + 1}</span></div>`).join('')}</div>
+    ${err ? `<div class="banner b-short">${esc(err)}</div>` : `<div class="banner b-note">Is there another page? · क्या बिल का अगला पेज है?<br><span class="small">The total is usually on the last page.</span></div>`}
+    <div class="seg">
+      <button data-act="billPick" data-src="${pre}cam">＋ Next page · अगला पेज</button>
+      <button data-act="billPick" data-src="${pre}gal">Gallery</button>
+    </div>
+    <button class="btn teal" data-act="${pre === 'scan' ? 'scanRead' : 'billRead'}">✓ Done · हो गया — read ${n} page${n > 1 ? 's' : ''}</button>
+    <button class="btn ghost sm" style="align-self:flex-start" data-act="${pre === 'scan' ? 'scanClear' : 'billRemove'}">Start again</button>
+  </div>`;
+}
+async function photosToPages(files) {
+  const out = [];
+  for (const f of files) { const { blob, b64 } = await compressImage(f); out.push({ blob, b64, url: URL.createObjectURL(blob) }); }
+  return out;
+}
 function billSectionHtml(s) {
   if (s.billBusy) return `<div class="billcard reading"><div class="spin"></div>Reading bill… · बिल पढ़ रहे हैं</div>`;
+  if (!s.bill && s.pages?.length) return pagesHtml(s.pages, 'bill', s.billErr);
   if (s.billErr) return `<div class="banner b-short">${esc(s.billErr)}</div>${billPhotoButtons('Retake · फिर से फोटो')}`;
   if (s.bill) return billCardHtml(s.bill, s.amount, s.bill.adds_up === false ? { act: 'billUseTotal' } : null) + `<div class="btnrow"><button class="btn ghost sm" data-act="billPick" data-src="billcam">Retake · फिर से</button><button class="btn ghost sm" data-act="billRemove">Remove bill</button></div>
     <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden"><input type="file" accept="image/*" id="billgal" class="hidden">`;
@@ -704,32 +724,41 @@ async function compressImage(file, max = 1600, q = 0.78) {
   const b64 = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
   return { blob, b64 };
 }
-async function processBill(file) {
-  const s = S.sheet; if (!s || !file) return;
-  s.bill = null; s.billErr = null; s.billBlob = null; s.billBusy = true; renderSheet();
+async function invokeReader(pages) {
+  if (!navigator.onLine) throw new Error('offline');
+  const { data, error } = await sb.functions.invoke('read-bill', { body: { images: pages.map((p) => ({ image: p.b64, mime: 'image/jpeg' })) } });
+  if (error) {
+    let msg = error.message;
+    try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch {}
+    if (/not found|404|failed to send/i.test(msg)) msg = 'Bill reader is not set up yet (read-bill function + Gemini key).';
+    throw new Error(msg);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+async function addBillPages(files) {
+  const s = S.sheet; if (!s || !files.length) return;
   try {
-    if (!navigator.onLine) throw new Error('offline');
-    const { blob, b64 } = await compressImage(file);
-    s.billBlob = blob;
-    const { data, error } = await sb.functions.invoke('read-bill', { body: { image: b64, mime: 'image/jpeg' } });
-    if (error) {
-      let msg = error.message;
-      try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch {}
-      throw new Error(msg);
-    }
-    if (data?.error) throw new Error(data.error);
+    const add = await photosToPages(files);
+    s.pages = [...(s.pages || []), ...add]; s.bill = null; s.billErr = null;
+    if (S.sheet === s) renderSheet();
+  } catch (e) { fail(e); }
+}
+async function readBillPages() {
+  const s = S.sheet; if (!s || !s.pages?.length) return;
+  s.billErr = null; s.billBusy = true; renderSheet();
+  try {
+    const data = await invokeReader(s.pages);
     if (!data.usable) {
-      s.billErr = (BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + (data.problem_detail ? ` (${data.problem_detail})` : '') + '. Please take the photo again · दोबारा फोटो लें';
-      s.billBlob = null;
+      s.billErr = (BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + (data.problem_detail ? ` (${data.problem_detail})` : '') + '. Tap "Start again" and take the photos again · दोबारा फोटो लें';
     } else {
-      s.bill = data;
+      s.bill = data; s.billBlobs = s.pages.map((p) => p.blob);
       const total = Number(data.total ?? data.items_total ?? 0);
       if (total > 0 && !num(s.amount)) s.amount = String(total);
       if (s.isNewItem && !(s.name || '').trim() && data.party_name) s.name = data.party_name;
     }
   } catch (e) {
     s.billErr = isNetErr(e) || e.message === 'offline' ? 'Bill photo needs internet · बिल के लिए इंटरनेट चाहिए' : 'Could not read the bill: ' + e.message;
-    s.billBlob = null;
   } finally {
     if (S.sheet === s) { s.billBusy = false; renderSheet(); }
   }
@@ -738,14 +767,21 @@ const validDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(Date.par
 const numOrNull = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 async function attachBill(entry, s) {
   const b = s.bill;
-  const path = `${entry.outlet_id}/${entry.date}/${uid()}.jpg`;
-  const up = await sb.storage.from('bills').upload(path, s.billBlob, { contentType: 'image/jpeg', upsert: false });
-  if (up.error) throw up.error;
+  const blobs = s.billBlobs?.length ? s.billBlobs : [s.billBlob];
+  const base = `${entry.outlet_id}/${entry.date}/${uid()}`;
+  const paths = [];
+  for (let k = 0; k < blobs.length; k++) {
+    const pth = blobs.length > 1 ? `${base}-p${k + 1}.jpg` : `${base}.jpg`;
+    const up = await sb.storage.from('bills').upload(pth, blobs[k], { contentType: 'image/jpeg', upsert: false });
+    if (up.error) throw up.error;
+    paths.push(pth);
+  }
+  const path = paths[0];
   const { data: bill, error } = await sb.from('bills').insert({
     entry_id: entry.id || null, outlet_id: entry.outlet_id, date: entry.date,
     party_name: b.party_name || null, party_id: s.partyId || null, bill_no: b.bill_no || null, bill_date: validDate(b.bill_date),
     subtotal: numOrNull(b.subtotal), tax: numOrNull(b.tax), discount: numOrNull(b.discount), total: numOrNull(b.total),
-    items_total: numOrNull(b.items_total), adds_up: b.adds_up ?? null, confidence: b.confidence || null, image_path: path, raw: b,
+    items_total: numOrNull(b.items_total), adds_up: b.adds_up ?? null, confidence: b.confidence || null, image_path: path, image_paths: paths, raw: b,
   }).select('id').single();
   if (error) throw error;
   const rows = (b.items || []).map((i, k) => ({ bill_id: bill.id, outlet_id: entry.outlet_id, date: entry.date, party_name: b.party_name || null,
@@ -764,7 +800,7 @@ async function insertEntryWithBill(row, s) {
 SHEETS.billView = (s) => `<div class="sheet-head"><div class="t">Bill · बिल</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
   ${billCardHtml({ ...s.bill, items: s.items }, null, s.bill.adds_up === false ? { act: 'viewUseTotal' } : null)}
   <button class="btn ghost" data-act="billFix" data-id="${s.bill.id}">✎ Fix items · सुधारें</button>
-  ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener"><img src="${esc(s.url)}" alt="Bill photo" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>` : '<div class="muted small">Photo not available</div>'}`;
+  ${s.urls?.length ? s.urls.map((u, k) => `${s.urls.length > 1 ? `<div class="f">Page ${k + 1}</div>` : ''}<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Bill page ${k + 1}" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>`).join('') : '<div class="muted small">Photo not available</div>'}`;
 
 const catText = (s) => [s.name || '', ...((s.bill?.items || []).map((i) => i.name))].join(' ');
 function catChipsHtml(s) {
@@ -874,6 +910,7 @@ ACT.saveEntry = async (el) => {
   const amount = num(s.amount);
   if (!(amount > 0)) return toast('Enter amount · रकम डालें');
   if (s.billBusy) return toast('Wait — reading bill… · बिल पढ़ रहे हैं');
+  if (s.pages?.length && !s.bill) return toast('Tap "Done, read bill" first, or "Start again" to remove the photos · पहले "हो गया" दबाएँ', 4000);
   const needsProof = s.kind === 'expense' && s.mode === 'wallet' && !s.editId;
   if (needsProof && !s.proofBlob) return toast('Attach the payment screenshot · पेमेंट का स्क्रीनशॉट जोड़ें', 3500);
   const billTotal = s.bill ? Number(s.bill.total ?? s.bill.items_total ?? 0) : 0;
@@ -888,7 +925,7 @@ ACT.saveEntry = async (el) => {
       Object.keys(patch).forEach((k) => patch[k] === undefined && delete patch[k]);
       const { data: upd, error } = await sb.from('entries').update(patch).eq('id', s.editId).select('id,outlet_id,date').single();
       if (error) throw error;
-      if (s.bill && s.billBlob) { try { await attachBill(upd, s); } catch (e) { toast('Saved, but bill photo failed: ' + (e.message || e), 5000); } }
+      if (s.bill && s.billBlobs?.length) { try { await attachBill(upd, s); } catch (e) { toast('Saved, but bill photo failed: ' + (e.message || e), 5000); } }
     } else if (s.isNewItem) {
       const name = (s.name || '').trim();
       if (!name) { el.disabled = false; return toast('Type what it is for · नाम लिखें'); }
@@ -905,11 +942,11 @@ ACT.saveEntry = async (el) => {
       }
       const row = { day_id: r.dayId, kind: 'expense', mode: s.mode, category_id: catId, quick_item_id: item?.id || null,
         label: name, amount, source: 'new', needs_review: s.catId === 'ASK' || !isAdmin(), proof_path: s.proofPathNew || null };
-      await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
+      await (s.bill && s.billBlobs?.length ? insertEntryWithBill(row, s) : saveEntry(row));
     } else {
       const row = { day_id: r.dayId, kind: s.kind, sub: s.sub, mode: s.mode, category_id: s.catId, party_id: s.partyId,
         quick_item_id: s.itemId, label: s.label, amount, source: s.source || 'button', proof_path: s.proofPathNew || null };
-      await (s.bill && s.billBlob ? insertEntryWithBill(row, s) : saveEntry(row));
+      await (s.bill && s.billBlobs?.length ? insertEntryWithBill(row, s) : saveEntry(row));
     }
     S.draft = '';
     closeSheet();
@@ -939,16 +976,17 @@ function pickPhotos({ camera = false, multiple = false } = {}) {
 }
 ACT.billPick = async (el) => {
   const src = el.dataset.src || '';
-  const files = await pickPhotos({ camera: src.endsWith('cam'), multiple: src === 'scangal' });
+  const files = await pickPhotos({ camera: src.endsWith('cam'), multiple: src.endsWith('gal') });
   if (!files.length) return;
-  if (src.startsWith('scan')) scanFiles(files); else processBill(files[0]);
+  if (src.startsWith('scan')) addScanPages(files); else addBillPages(files);
 };
 ACT.billUseTotal = (el) => {
   const v = Number(el.dataset.v); const b = S.sheet.bill;
   b.total = v; if (b.subtotal != null && Math.abs(v - b.items_total) <= 2) b.subtotal = v; b.adds_up = true;
   S.sheet.amount = String(v); renderSheet(); toast('Amount set to ' + inr(v));
 };
-ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billErr: null }); renderSheet(); };
+ACT.billRemove = () => { Object.assign(S.sheet, { bill: null, billBlob: null, billBlobs: null, billErr: null, pages: [] }); renderSheet(); };
+ACT.billRead = () => readBillPages();
 ACT.viewBillId = (el) => ACT.viewBill(el);
 ACT.viewBill = async (el) => {
   const q = sb.from('bills').select('*');
@@ -957,9 +995,9 @@ ACT.viewBill = async (el) => {
   const bill = bills?.[0]; if (!bill) return toast('No bill photo');
   const [{ data: items }, signed] = await Promise.all([
     sb.from('bill_items').select('*').eq('bill_id', bill.id).order('sort'),
-    bill.image_path ? sb.storage.from('bills').createSignedUrl(bill.image_path, 600) : Promise.resolve({ data: null }),
+    Promise.all((bill.image_paths?.length ? bill.image_paths : (bill.image_path ? [bill.image_path] : [])).map((pth) => sb.storage.from('bills').createSignedUrl(pth, 600))),
   ]);
-  openSheet({ type: 'billView', bill: { ...bill, bill_date: bill.bill_date || '' }, items: items || [], url: signed?.data?.signedUrl || null });
+  openSheet({ type: 'billView', bill: { ...bill, bill_date: bill.bill_date || '' }, items: items || [], urls: signed.map((x) => x?.data?.signedUrl).filter(Boolean) });
 };
 ACT.deleteEntry = async () => {
   if (!confirm('Delete this entry? · यह एंट्री हटाएँ?')) return;
@@ -1615,18 +1653,16 @@ VIEWS.scan = async () => {
       <div class="card">
         <label class="f" for="scan_outlet">Bills are for</label>
         <select class="in" id="scan_outlet" data-change="scanOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}${admin ? ' — price list ' + esc(groupLabel(o.price_group || o.code)) : ''}</option>`).join('')}</select>
-        <div class="seg" style="margin-top:10px">
+        <div style="margin-top:10px">${(S.scanPages || []).length ? pagesHtml(S.scanPages, 'scan', null) : `<div class="seg">
           <button data-act="billPick" data-src="scancam">📷 Take photo</button>
           <button data-act="billPick" data-src="scangal">Choose photos · गैलरी</button>
         </div>
-        <input type="file" accept="image/*" capture="environment" id="scancam" class="hidden">
-        <input type="file" accept="image/*" multiple id="scangal" class="hidden">
-        <div class="small muted" style="margin-top:8px">One bill per photo. Flat, bright, whole bill in the frame. Each bill's items update the price list.</div>
+        <div class="small muted" style="margin-top:8px">One bill at a time. A bill with several pages: add every page, then tap "Done". Flat, bright, whole page in the frame.<br>एक बार में एक बिल। कई पेज हों तो सारे पेज जोड़ें, फिर "हो गया" दबाएँ।</div>`}</div>
       </div>
       ${jobs.map((j, i) => `<div class="card">
-        <div style="display:flex;justify-content:space-between;gap:8px"><b>Photo ${jobs.length - i}</b><span class="small muted">${esc(j.fileName || '')}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px"><b>Bill ${jobs.length - i}</b><span class="small muted">${j.pages > 1 ? j.pages + ' pages' : '1 page'}</span></div>
         ${j.state === 'reading' ? `<div class="billcard reading"><div class="spin"></div>Reading… · पढ़ रहे हैं</div>` : ''}
-        ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="seg"><button data-act="billPick" data-src="scancam">📷 Retake</button></div>` : ''}
+        ${j.state === 'error' ? `<div class="banner b-short">${esc(j.msg)}</div><div class="small muted">Take the photos of this bill again above · ऊपर से फिर फोटो लें</div>` : ''}
         ${j.state === 'saved' ? billCardHtml(j.bill, null, j.bill.adds_up === false ? { act: 'scanUseTotal', attr: `data-i="${i}"` } : null) + `<button class="btn ghost sm" data-act="billFix" data-id="${j.billId}" data-i="${i}">✎ Fix items · सुधारें</button><div class="banner b-ok">Saved ✓ · ${j.bill.items.length} items${isAdmin() ? ' added to the price list' : ' · बिल सेव हो गया'}</div>` : ''}
       </div>`).join('')}
       <div class="card"><h3>Recent bills · पिछले बिल (tap to view / fix)</h3><div class="list">${(recent || []).map((b) => `<button class="li" data-act="viewBillId" data-id="${b.id}">
@@ -1645,25 +1681,29 @@ ACT.scanUseTotal = async (el) => {
   j.bill.total = v; j.bill.adds_up = true; toast('Total saved: ' + inr(v)); render();
 };
 CHG.scanOutlet = (el) => { S.scanOutlet = el.value; };
-async function scanFiles(files) {
+async function addScanPages(files) {
+  try {
+    const add = await photosToPages(files);
+    S.scanPages = [...(S.scanPages || []), ...add];
+    if (S.route.name === 'scan') render();
+  } catch (e) { fail(e); }
+}
+ACT.scanClear = () => { S.scanPages = []; render(); };
+ACT.scanRead = async () => {
+  const pages = S.scanPages || []; if (!pages.length) return;
   const outletId = S.scanOutlet || S.outlets.find((o) => o.kind === 'outlet')?.id;
   S.scanJobs = S.scanJobs || [];
-  for (const f of files) {
-    const job = { state: 'reading', fileName: f.name };
-    S.scanJobs.unshift(job); render();
-    try {
-      const { blob, b64 } = await compressImage(f);
-      const { data, error } = await sb.functions.invoke('read-bill', { body: { image: b64, mime: 'image/jpeg' } });
-      if (error) { let m = error.message; try { const j = await error.context?.json?.(); if (j?.error) m = j.error; } catch {} if (/not found|404|failed to send/i.test(m)) m = 'Bill reader is not set up yet (read-bill function + Gemini key).'; throw new Error(m); }
-      if (data?.error) throw new Error(data.error);
-      if (!data.usable) throw new Error((BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + '. Please retake.');
-      if (!data.items?.length) throw new Error('No item lines with prices found on this bill.');
-      const billId = await attachBill({ id: null, outlet_id: outletId, date: validDate(data.bill_date) || todayIST() }, { bill: data, billBlob: blob, partyId: null });
-      Object.assign(job, { state: 'saved', bill: data, billId });
-    } catch (e) { Object.assign(job, { state: 'error', msg: isNetErr(e) ? 'No internet · इंटरनेट नहीं है' : e.message }); }
-    if (S.route.name === 'scan') render();
-  }
-}
+  const job = { state: 'reading', pages: pages.length };
+  S.scanJobs.unshift(job); S.scanPages = []; render();
+  try {
+    const data = await invokeReader(pages);
+    if (!data.usable) throw new Error((BILL_PROBLEM[data.problem] || BILL_PROBLEM.other) + (data.problem_detail ? ` (${data.problem_detail})` : '') + '.');
+    if (!data.items?.length) throw new Error('No item lines with prices found on this bill.');
+    const billId = await attachBill({ id: null, outlet_id: outletId, date: validDate(data.bill_date) || todayIST() }, { bill: data, billBlobs: pages.map((p) => p.blob), partyId: null });
+    Object.assign(job, { state: 'saved', bill: data, billId });
+  } catch (e) { Object.assign(job, { state: 'error', msg: isNetErr(e) || e.message === 'offline' ? 'No internet · इंटरनेट नहीं है' : e.message }); }
+  if (S.route.name === 'scan') render();
+};
 
 // ---------- correct a scanned bill ----------
 SHEETS.billFix = (s) => `<div class="sheet-head"><div class="t">Fix bill · ${esc(s.bill.party_name || '')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
@@ -1768,8 +1808,6 @@ document.addEventListener('click', (ev) => {
   if (fn) { ev.preventDefault(); Promise.resolve(fn(el, ev)).catch(fail); }
 });
 document.addEventListener('change', (ev) => {
-  if (ev.target.id === 'billcam' || ev.target.id === 'billgal') { processBill(ev.target.files?.[0]); return; }
-  if (ev.target.id === 'scancam' || ev.target.id === 'scangal') { const fs = [...(ev.target.files || [])]; if (fs.length) scanFiles(fs); return; }
   if (ev.target.dataset?.qty !== undefined && ev.target.dataset.qty) { saveQty(ev.target.dataset.qty, ev.target.value); return; }
   const el = ev.target.closest('[data-change]');
   if (el && CHG[el.dataset.change]) CHG[el.dataset.change](el);

@@ -92,9 +92,13 @@ Deno.serve(async (req) => {
     if (!prof || prof.role === 'pending') return json({ error: 'Not allowed' }, 403);
 
     // 2. The photo
-    const { image, mime } = await req.json();
-    if (!image || typeof image !== 'string') return json({ error: 'No photo received' }, 400);
-    if (image.length > 7_000_000) return json({ error: 'Photo too large' }, 413);
+    // One photo ({image}) or several pages of the same bill ({images: [{image, mime}, ...]})
+    const body = await req.json();
+    const pages: { image: string; mime?: string }[] = Array.isArray(body.images) && body.images.length
+      ? body.images : (body.image ? [{ image: body.image, mime: body.mime }] : []);
+    if (!pages.length || pages.some((p) => !p?.image || typeof p.image !== 'string')) return json({ error: 'No photo received' }, 400);
+    if (pages.length > 8) return json({ error: 'At most 8 pages per bill' }, 413);
+    if (pages.reduce((a, p) => a + p.image.length, 0) > 12_000_000) return json({ error: 'Photos too large' }, 413);
 
     const key = Deno.env.get('GEMINI_API_KEY');
     if (!key) return json({ error: 'Bill reader not set up (GEMINI_API_KEY missing)' }, 500);
@@ -111,7 +115,12 @@ Deno.serve(async (req) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ inline_data: { mime_type: mime || 'image/jpeg', data: image } }, { text: PROMPT }] }],
+        contents: [{ role: 'user', parts: [
+          ...pages.map((p) => ({ inline_data: { mime_type: p.mime || 'image/jpeg', data: p.image } })),
+          { text: pages.length > 1
+            ? `These ${pages.length} photos are the pages of ONE bill, in order (page 1 first). Read all pages together as one bill: list the item lines from every page once (do not repeat lines that appear on two photos), and take the totals from the page that has them — usually the last page. Judge "usable" for the set: only false if a page needed for items or the total cannot be read.\n\n${PROMPT}`
+            : PROMPT },
+        ] }],
         // (no temperature: newer Gemini models reject sampling parameters)
         generationConfig: { response_mime_type: 'application/json', response_schema: SCHEMA },
       }),

@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.5.3';
+const APP_VERSION = '1.5.4';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -1916,8 +1916,8 @@ async function afterLogin() {
 async function boot() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
-    let reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+    // No automatic reload when a new version installs: app files are always fetched fresh
+    // from the internet (network-first), so the app is already up to date when it opens.
   }
   if (CONFIG.SUPABASE_URL.includes('YOUR-PROJECT')) {
     $('#app').innerHTML = '<div class="login"><div class="logo">DayClose</div><div class="banner b-short">Open config.js and add your Supabase URL and key.</div></div>';

@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.5.5';
+const APP_VERSION = '1.5.6';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -465,7 +465,8 @@ VIEWS.match = async (r) => {
       </div>
       <div class="card">
         <h3>Cash & wallet (carried forward)</h3>
-        <button class="row" style="width:100%;border:0;background:none;padding:5px 0" data-act="editOpening" data-day="${d.id}" data-v="${d.opening_cash}" ${locked ? 'disabled' : ''}><span class="l">Opening cash ${locked ? '' : '✎'}</span><span>${inr(d.opening_cash)}</span></button>
+        <div class="row"><span class="l">Opening cash (reserve brought forward)</span><span>${inr(d.opening_cash)}</span></div>
+        ${locked ? '<div class="small muted">Unlock the day (button at the bottom) to change the opening cash.</div>' : `<button class="btn ghost sm" style="margin:4px 0 6px" data-act="editOpening" data-day="${d.id}" data-v="${d.opening_cash}">✎ Change opening cash</button>`}
         <div class="row"><span class="l">+ Cash in hand (today)</span><span>${inr(d.cash_net)}</span></div>
         ${Number(d.reserve_expenses) ? `<div class="row"><span class="l">− Paid from reserve cash</span><span>${inr(d.reserve_expenses)}</span></div>` : ''}
         <div class="hr"></div>

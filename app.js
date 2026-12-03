@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.5.6';
+const APP_VERSION = '1.6.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -230,10 +230,12 @@ function suggestCats(name) {
 const MODE_TAG = {
   expense: { cash: 'Today\'s cash · आज का कैश', reserve: 'Reserve cash · पीछे का कैश', wallet: 'Wallet · वॉलेट', online: 'Bank', none: '' },
   sale: { cash: 'Cash in hand', online: 'Online', aggregator: 'Bank next day' },
+  other: { cash: 'Other income · cash', online: 'Other income · online' },
   adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary' },
 };
 function tagOf(e) {
   if (e.kind === 'expense') return MODE_TAG.expense[e.mode] || '';
+  if (e.kind === 'sale' && e.sub === 'other') return MODE_TAG.other[e.mode === 'cash' ? 'cash' : 'online'];
   return MODE_TAG[e.kind][e.sub] || '';
 }
 const STATUS = {
@@ -301,7 +303,10 @@ VIEWS.chat = async (r) => {
   const sumBy = (f) => all.filter(f).reduce((a, e) => a + Number(e.amount), 0);
   const cashOut = sumBy((e) => e.kind === 'expense' && (e.mode === 'cash' || e.mode === 'reserve'));
   const walOut = sumBy((e) => e.kind === 'expense' && e.mode === 'wallet');
-  const salesIn = sumBy((e) => e.kind === 'sale');
+  const salesIn = sumBy((e) => e.kind === 'sale' && e.sub !== 'other');
+  // cash at the outlet now = opening (reserve brought forward) + cash sale + other income in cash − paid from reserve
+  const cashAvail = Number(d.opening_cash || 0) + sumBy((e) => e.kind === 'sale' && (e.sub === 'cash' || (e.sub === 'other' && e.mode === 'cash')))
+    - sumBy((e) => e.kind === 'expense' && e.mode === 'reserve');
   const editable = !['matched', 'locked'].includes(d.status) || isAdmin();
   const items = itemsFor(r.outletId);
   const saleChips = items.filter((i) => i.kind !== 'expense');
@@ -321,14 +326,16 @@ VIEWS.chat = async (r) => {
     </div>
     ${admin
       ? `<button class="pill-btn" data-act="openMatch" data-day="${d.id}">Match</button>`
-      : (editable ? `<button class="pill-btn" data-act="closeDay">${d.status === 'mismatch' ? 'Resend' : 'Close Day'}</button>` : badge(d.status))}
+      : (editable ? `<button class="pill-btn" data-act="closeDay">${d.status === 'mismatch' && Number(d.difference) > 0 ? 'Resend' : 'Close Day'}</button>` : badge(d.status))}
     ${admin ? '' : `<button class="icon-btn" aria-label="Menu and logout" data-act="staffMenu">${ICON.menu}</button>`}
   </div>`;
 
   const strip = `<div class="summary">
     <div><div class="k">Cash out · नकद</div><div class="v">${inr(cashOut)}</div></div>
     <div><div class="k">Wallet · वॉलेट</div><div class="v">${inr(walOut)}</div></div>
-    <div class="s"><div class="k">Sales · बिक्री</div><div class="v">${inr(salesIn)}</div></div>
+    ${admin
+      ? `<div class="s"><div class="k">Sales · बिक्री</div><div class="v">${inr(salesIn)}</div></div>`
+      : `<div class="s"><div class="k">Cash at outlet · कुल कैश</div><div class="v">${inr(cashAvail)}</div></div>`}
   </div>`;
 
   let bodyHtml = `<div class="sys">Opening cash ${inr(d.opening_cash)} · Wallet balance ${inr(walQ.data ?? 0)}</div>`;
@@ -347,7 +354,7 @@ VIEWS.chat = async (r) => {
     }
   }
   if (!admin && monthEndHint(r.date)) bodyHtml += `<button class="banner b-note" style="border:0;text-align:center;font-weight:600" data-act="staffCount">Month-end stock count — tap to count · महीने के आखिर की स्टॉक गिनती</button>`;
-  if (d.status === 'mismatch' && !admin) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
+  if (d.status === 'mismatch' && !admin && Number(d.difference) > 0) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
   if (d.status === 'matched' || d.status === 'locked') bodyHtml += `<div class="banner b-ok center">Day matched ✓ · हिसाब सही है</div>`;
 
   const bottom = editable ? `
@@ -468,13 +475,15 @@ VIEWS.match = async (r) => {
         <div class="row"><span class="l">Opening cash (reserve brought forward)</span><span>${inr(d.opening_cash)}</span></div>
         ${locked ? '<div class="small muted">Unlock the day (button at the bottom) to change the opening cash.</div>' : `<button class="btn ghost sm" style="margin:4px 0 6px" data-act="editOpening" data-day="${d.id}" data-v="${d.opening_cash}">✎ Change opening cash</button>`}
         <div class="row"><span class="l">+ Cash in hand (today)</span><span>${inr(d.cash_net)}</span></div>
+        ${Number(d.other_income_cash) ? `<div class="row"><span class="l">+ Other income in cash (oil / gatta)</span><span>${inr(d.other_income_cash)}</span></div>` : ''}
         ${Number(d.reserve_expenses) ? `<div class="row"><span class="l">− Paid from reserve cash</span><span>${inr(d.reserve_expenses)}</span></div>` : ''}
         <div class="hr"></div>
         <div class="row b"><span>Closing cash</span><span>${inr(d.closing_cash)}</span></div>
         <div class="row"><span class="l">Wallet balance</span><span>${inr(wal.data ?? 0)}</span></div>
         <div class="row"><span class="l">Wallet spent today</span><span>${inr(d.wallet_expenses)}</span></div>
       </div>
-      ${group('Sales', ents.filter((e) => e.kind === 'sale'))}
+      ${group('Sales', ents.filter((e) => e.kind === 'sale' && e.sub !== 'other'))}
+      ${group('Other income — oil / gatta (not in match)', ents.filter((e) => e.kind === 'sale' && e.sub === 'other'))}
       ${group('Adjustments', ents.filter((e) => e.kind === 'adjustment'))}
       ${group("Paid from today's cash (in match)", ents.filter((e) => e.kind === 'expense' && e.mode === 'cash'))}
       ${group('Paid from reserve cash (not in match)', ents.filter((e) => e.kind === 'expense' && e.mode === 'reserve'))}
@@ -635,6 +644,7 @@ const SHEETS = {};
 // Add / edit one entry
 SHEETS.entry = (s) => {
   const isExp = s.kind === 'expense';
+  const isOther = s.kind === 'sale' && s.sub === 'other';
   const isNew = s.isNewItem;
   const { sug, all } = isNew || (s.editId && isExp) ? suggestCats(s.name) : { sug: [], all: [] };
   const chosen = s.catId || (isNew ? sug[0]?.id : null);
@@ -650,6 +660,11 @@ SHEETS.entry = (s) => {
       <button class="${s.mode === 'wallet' ? 'on w' : ''}" data-act="setMode" data-m="wallet">Wallet<small>वॉलेट से</small></button>
     </div>
     <div class="small muted" style="margin-top:4px">${s.mode === 'reserve' ? 'Old saved cash (e.g. boneless chicken, Anmol Traders) — not counted in today\'s sales match · आज की बिक्री में नहीं गिना जाएगा' : s.mode === 'wallet' ? 'Paid from the wallet — not counted in today\'s sales match' : 'Paid from today\'s sale cash — counted in the sales match'}</div>` : ''}
+    ${isOther ? `<div class="seg">
+      <button class="${s.mode === 'cash' ? 'on' : ''}" data-act="setMode" data-m="cash">Cash<small>नकद</small></button>
+      <button class="${s.mode !== 'cash' ? 'on' : ''}" data-act="setMode" data-m="online">Online<small>ऑनलाइन</small></button>
+    </div>
+    <div class="small muted" style="margin-top:4px">Not a food sale — not counted in the Petpooja match · Petpooja मिलान में नहीं गिना जाएगा</div>` : ''}
     <label class="f" for="sh_amt">Amount · रकम (₹)</label>
     <div class="amtrow">
       <input class="in money" id="sh_amt" data-model="amount" type="number" inputmode="decimal" enterkeyhint="done" value="${esc(s.amount || '')}" placeholder="0" ${isNew && !s.name ? '' : 'autofocus'}>
@@ -658,7 +673,6 @@ SHEETS.entry = (s) => {
     ${isExp && s.mode === 'wallet' ? proofSectionHtml(s) : ''}
     ${isExp && (CONFIG.BILL_SCAN || s.hasBill) ? billSectionHtml(s) : ''}
     ${s.editId && isExp && !isNew ? `<label class="f" for="sh_cat">Category</label><select class="in" id="sh_cat" data-model="catId">${all.map((c) => `<option value="${c.id}" ${c.id === s.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
-    <button class="btn" data-act="saveEntry">${s.editId ? 'Save · सेव करें' : 'Add · जोड़ें'}</button>
     ${s.editId ? `<button class="btn danger" data-act="deleteEntry">Delete · हटाएँ</button>` : ''}`;
 };
 // ---------- bill photo ----------
@@ -839,6 +853,7 @@ SHEETS.closeDay = (s) => {
     <div class="small muted" style="margin:6px 0 2px">Not in sales · बिक्री में नहीं:</div>
     <div class="row"><span class="l">Paid from reserve cash · पीछे के कैश से</span><b>${inr(d.reserve_expenses)}</b></div>
     <div class="row"><span class="l">Paid from wallet · वॉलेट से</span><b>${inr(d.wallet_expenses)}</b></div>
+    ${Number(d.other_income_cash) + Number(d.other_income_online) ? `<div class="row"><span class="l">Oil / Gatta sale · तेल / गत्ता</span><b>${inr(Number(d.other_income_cash) + Number(d.other_income_online))}</b></div>` : ''}
     ${d.cash_net === 0 ? `<div class="banner b-short">Cash in hand is ₹0. Did you forget to add "Cash"? · "Cash" डालना भूल गए?</div>` : ''}
     <button class="btn teal" data-act="confirmClose">Send to manager · मैनेजर को भेजें</button>`;
 };
@@ -863,7 +878,7 @@ function readForm() {
   return v;
 }
 const KIND_OPTS = [['expense', 'Expense'], ['sale', 'Sale'], ['adjustment', 'Adjustment']];
-const SUB_OPTS = [['', '— (expenses)'], ['cash', 'Sale: cash in hand'], ['online', 'Sale: online'], ['aggregator', 'Sale: aggregator (bank next day)'], ['cancel', 'Adjustment: cancelled bill'], ['complimentary', 'Adjustment: complimentary']];
+const SUB_OPTS = [['', '— (expenses)'], ['cash', 'Sale: cash in hand'], ['online', 'Sale: online'], ['aggregator', 'Sale: aggregator (bank next day)'], ['cancel', 'Adjustment: cancelled bill'], ['complimentary', 'Adjustment: complimentary'], ['other', 'Other income: oil / gatta (not in match)']];
 const MODE_OPTS = [['cash', "Today's cash"], ['reserve', 'Reserve cash (old cash)'], ['wallet', 'Wallet'], ['online', 'Online / bank'], ['none', 'None']];
 const outletOpts = (allLabel) => [['', allLabel], ...S.outlets.map((o) => [o.id, o.name])];
 const catOpts = (kind) => [['', '—'], ...S.cats.filter((c) => !kind || c.kind === kind).map((c) => [c.id, c.name])];
@@ -916,7 +931,7 @@ function startEntry(it, amount) {
   openSheet({
     type: 'entry', itemId: it.id, label: it.label + (it.label_hi ? ' · ' + it.label_hi : ''),
     kind: it.kind, sub: it.sub, catId: it.category_id, partyId: it.party_id,
-    mode: it.kind === 'expense' ? (['wallet', 'reserve'].includes(it.default_mode) ? it.default_mode : 'cash') : (it.sub === 'cash' ? 'cash' : it.kind === 'sale' ? 'online' : 'none'),
+    mode: it.kind === 'expense' ? (['wallet', 'reserve'].includes(it.default_mode) ? it.default_mode : 'cash') : (it.sub === 'other' ? (it.default_mode === 'online' ? 'online' : 'cash') : it.sub === 'cash' ? 'cash' : it.kind === 'sale' ? 'online' : 'none'),
     amount: amount || '',
   });
 }

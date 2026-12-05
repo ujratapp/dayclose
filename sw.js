@@ -2,7 +2,7 @@
 // App files: network first (so every update reaches phones automatically), cache as backup when offline.
 // Library from esm.sh: cache first (its URL contains the version).
 // Supabase data is never cached here.
-const CACHE = 'dayclose-v22';
+const CACHE = 'dayclose-v23';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'wrapstick-logo.webp?v=2'];
 
 self.addEventListener('install', (e) => {
@@ -33,7 +33,8 @@ self.addEventListener('push', (e) => {
   try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'DayClose', {
     body: d.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: 'dayclose-' + Date.now(), data: { url: d.url || './' },
-    vibrate: [150, 80, 150], requireInteraction: /short|excess/i.test(d.body || ''),
+    vibrate: /auto-match|problem/i.test(d.body || '') ? [400, 150, 400, 150, 400] : [150, 80, 150],
+    requireInteraction: /short|excess|auto-match|problem/i.test(d.body || ''),
   }));
 });
 self.addEventListener('notificationclick', (e) => {

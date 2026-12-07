@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -411,6 +411,7 @@ VIEWS.home = async (r) => {
     </div>
     <div class="body">
       ${reviews ? `<div class="banner b-note">${reviews} new item(s) added by staff — check their category in the outlet's match screen.</div>` : ''}
+      ${S.billSpace && invoiceMb() >= bundleLimit() ? `<button class="banner b-short" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="openBillsArchive">📦 Invoice photos use ${invoiceMb().toFixed(0)} MB of the free 1 GB — tap to download the bills bundle</button>` : ''}
       <div class="tiles sqgrid">${tiles}</div>
     </div>
     ${adminNav('home')}
@@ -631,6 +632,8 @@ VIEWS.settings = async (r) => {
       <label class="li" style="cursor:pointer"><div class="grow"><div class="t">Petpooja total includes complimentary (staff food) bills</div><div class="s">Turn on only if Petpooja's sales figure counts complimentary bills</div></div>
       <input type="checkbox" data-change="setComp" ${S.settings.comp_in_petpooja ? 'checked' : ''} style="width:24px;height:24px"></label>
     </div>
+    <div class="card"><h3>Bills</h3>
+      <div class="btnrow"><button class="btn ghost" data-act="openBills">Bills by party</button><button class="btn ghost" data-act="openBillsArchive">Bill photos & space</button></div></div>
     <div class="card"><h3>Alerts on this device</h3>
       <div class="small muted" style="margin-bottom:8px">Status: ${esc(perm)}</div>
       <button class="btn ghost" data-act="enableAlerts">Turn on alerts</button></div>
@@ -741,7 +744,11 @@ function pagesHtml(pages, pre, err) {
 }
 async function photosToPages(files) {
   const out = [];
-  for (const f of files) { const { blob, b64 } = await compressImage(f); out.push({ blob, b64, url: URL.createObjectURL(blob) }); }
+  for (const f of files) {
+    const { b64 } = await compressImage(f);                  // sharper copy, only for reading the bill
+    const { blob } = await compressImage(f, 1280, 0.6);      // smaller copy that is stored (about half the space)
+    out.push({ blob, b64, url: URL.createObjectURL(blob) });
+  }
   return out;
 }
 function billSectionHtml(s) {
@@ -841,7 +848,7 @@ async function insertEntryWithBill(row, s) {
 SHEETS.billView = (s) => `<div class="sheet-head"><div class="t">Bill · बिल</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
   ${billCardHtml({ ...s.bill, items: s.items }, null, s.bill.adds_up === false ? { act: 'viewUseTotal' } : null)}
   <button class="btn ghost" data-act="billFix" data-id="${s.bill.id}">✎ Fix items · सुधारें</button>
-  ${s.urls?.length ? s.urls.map((u, k) => `${s.urls.length > 1 ? `<div class="f">Page ${k + 1}</div>` : ''}<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Bill page ${k + 1}" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>`).join('') : '<div class="muted small">Photo not available</div>'}`;
+  ${s.urls?.length ? s.urls.map((u, k) => `${s.urls.length > 1 ? `<div class="f">Page ${k + 1}</div>` : ''}<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Bill page ${k + 1}" style="width:100%;border-radius:12px;border:1px solid var(--line)"></a>`).join('') : (s.bill.photos_deleted_at ? `<div class="banner b-note">📦 Photo was downloaded and removed from DayClose. It is in your bundle <b>${esc(s.bill.bundle_name || '')}</b> on your computer.</div>` : '<div class="muted small">Photo not available</div>')}`;
 
 const catText = (s) => [s.name || '', ...((s.bill?.items || []).map((i) => i.name))].join(' ');
 function catChipsHtml(s) {
@@ -1453,6 +1460,8 @@ VIEWS.stock = async (r) => {
         <div class="btnrow">
           <button class="btn teal" data-act="importRestokk">Update Store prices from Restokk</button>
           <button class="btn ghost" data-act="openScan">Scan supplier invoices</button>
+          <button class="btn ghost" data-act="openBills">Bills by party</button>
+          <button class="btn ghost" data-act="openBillsArchive">Bill photos & space</button>
           <button class="btn ghost" data-act="restokkSetup">Restokk link setup</button>
         </div>
       </div>
@@ -1861,7 +1870,7 @@ ACT.pickProof = async () => {
   const files = await pickPhotos({ camera: false, multiple: false });
   if (!files.length || !S.sheet) return;
   try {
-    const { blob } = await compressImage(files[0], 1400, 0.8);
+    const { blob } = await compressImage(files[0], 1100, 0.6);  // screenshot is kept only 7 days
     if (S.sheet.proofUrl && S.sheet.proofBlob) URL.revokeObjectURL(S.sheet.proofUrl);
     Object.assign(S.sheet, { proofBlob: blob, proofUrl: URL.createObjectURL(blob) });
     renderSheet();
@@ -1944,6 +1953,244 @@ async function openChat(outletId, date, replace = false) {
   if (error) return fail(error);
   go('chat', { outletId, date, dayId: data.id }, replace);
 }
+// =====================================================================
+// Bill photos & storage (free plan: 1 GB)
+//  - payment screenshots are deleted after 7 days (entry stays)
+//  - invoice photos: at the limit (default 600 MB) the owner downloads a ZIP
+//    bundle: "<Mon-YYYY>_<from>-<to>_<Outlet>/<Party>/<date>.jpg", then the
+//    downloaded photos are deleted except the current month (or week).
+//    Bill details (party, number, items, totals) always stay in DayClose.
+// =====================================================================
+const PROOF_KEEP_DAYS = 7;
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Unknown';
+const billDate = (b) => b.bill_date || b.date;
+function billParty(b) {
+  const p = b.party_id ? S.parties.find((x) => x.id === b.party_id) : null;
+  return (b.party_name || '').trim() || p?.name || 'Unknown party';
+}
+const billPaths = (b) => (b.image_paths?.length ? b.image_paths : (b.image_path ? [b.image_path] : []));
+const bundlePeriod = () => (S.settings.bill_bundle_period === 'week' ? 'week' : 'fortnight');
+const bundleLimit = () => Number(S.settings.bill_bundle_limit_mb || 600);
+function keepFrom(per = bundlePeriod()) {
+  const t = todayIST();
+  if (per !== 'week') return t.slice(0, 8) + '01';                       // this month
+  const d = new Date(t + 'T00:00:00Z'); const back = (d.getUTCDay() + 6) % 7;  // Monday of this week
+  return addDays(t, -back);
+}
+function periodFolder(d, per, outletName) {
+  const [y, m, day] = d.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let from, to;
+  if (per === 'week') { from = Math.floor((day - 1) / 7) * 7 + 1; to = Math.min(from + 6, last); if (from === 29) to = last; }
+  else { from = day <= 15 ? 1 : 16; to = day <= 15 ? 15 : last; }
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${MON[m - 1]}-${y}_${p2(from)}-${p2(to)}_${safeName(outletName)}`;
+}
+async function refreshBillSpace() {
+  try { const { data, error } = await sb.rpc('bills_storage'); if (!error) S.billSpace = data; } catch {}
+  return S.billSpace;
+}
+const invoiceMb = (sp = S.billSpace) => (sp ? Math.max(0, Number(sp.total_mb) - Number(sp.proof_mb)) : 0);
+// Runs once after an owner/manager logs in
+async function houseKeep() {
+  try {
+    const { data: old } = await sb.rpc('old_proofs', { p_days: PROOF_KEEP_DAYS });
+    for (let i = 0; old && i < old.length; i += 100) {
+      const chunk = old.slice(i, i + 100);
+      const rm = await sb.storage.from('bills').remove(chunk.map((x) => x.proof_path));
+      if (rm.error) throw rm.error;
+      await sb.rpc('clear_proofs', { p_ids: chunk.map((x) => x.id) });
+    }
+  } catch (e) { console.warn('Screenshot clean-up:', e); }
+  await refreshBillSpace();
+  if (S.route.name === 'home') render();
+}
+async function freeOldPhotos(per = bundlePeriod()) {
+  const keep = keepFrom(per);
+  const { data, error } = await sb.from('bills').select('id,image_path,image_paths')
+    .not('downloaded_at', 'is', null).is('photos_deleted_at', null)
+    .or(`bill_date.lt.${keep},and(bill_date.is.null,date.lt.${keep})`).limit(5000);
+  if (error) throw error;
+  let n = 0;
+  for (let i = 0; i < data.length; i += 50) {
+    const chunk = data.slice(i, i + 50);
+    const paths = chunk.flatMap(billPaths);
+    if (paths.length) { const rm = await sb.storage.from('bills').remove(paths); if (rm.error) throw rm.error; }
+    const { error: e2 } = await sb.rpc('bills_mark_photos_deleted', { p_ids: chunk.map((b) => b.id) });
+    if (e2) throw e2;
+    n += chunk.length;
+  }
+  return n;
+}
+
+// ---------- Bills by party (any outlet, oldest first) ----------
+VIEWS.bills = async (r) => {
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const sel = r.outletId || S.billsOutlet || outlets[0]?.id;
+  S.billsOutlet = sel;
+  const { data, error } = await sb.from('bills')
+    .select('id,party_name,party_id,bill_no,bill_date,date,total,adds_up,photos_deleted_at,bundle_name')
+    .eq('outlet_id', sel).limit(5000);
+  if (error) throw error;
+  const groups = new Map();
+  for (const b of data) {
+    const name = billParty(b); const key = name.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { name, bills: [] });
+    groups.get(key).bills.push(b);
+  }
+  for (const g of groups.values()) g.bills.sort((a, b) => billDate(a).localeCompare(billDate(b)));
+  const g = r.party ? groups.get(r.party) : null;
+  const outletSel = `<div class="card"><label class="f" for="bills_outlet">Outlet</label>
+    <select class="in" id="bills_outlet" data-change="billsOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>`;
+  const body = g
+    ? `<div class="card"><h3>${esc(g.name)} · ${g.bills.length} bill${g.bills.length > 1 ? 's' : ''} · ${inr(g.bills.reduce((a, b) => a + Number(b.total || 0), 0))}</h3><div class="list">${g.bills.map((b) => `<button class="li" data-act="viewBillId" data-id="${b.id}">
+        <div class="grow"><div class="t">${esc(fmtDate(billDate(b)))}${b.bill_no ? ' · Bill ' + esc(b.bill_no) : ''}${b.adds_up === false ? ' <span class="badge st-mismatch">check total</span>' : ''}</div>
+        <div class="s">${b.photos_deleted_at ? '📦 Photo in your bundle ' + esc(b.bundle_name || '') : '🧾 Photo available'}</div></div>
+        <div class="a">${b.total != null ? inr(b.total) : ''}</div></button>`).join('')}</div></div>`
+    : `<div class="card"><h3>Parties · ${groups.size}</h3><div class="list">${[...groups.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([k, x]) => `<button class="li" data-act="billsParty" data-key="${esc(k)}">
+        <div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.bills.length} bill${x.bills.length > 1 ? 's' : ''} · ${esc(fmtDate(billDate(x.bills[0])))} → ${esc(fmtDate(billDate(x.bills[x.bills.length - 1])))}</div></div>
+        <div class="a">${inr(x.bills.reduce((a, b) => a + Number(b.total || 0), 0))}</div></button>`).join('') || '<div class="muted small">No bills for this outlet yet</div>'}</div></div>`;
+  return `<div class="screen wide">
+    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">${g ? esc(g.name) : 'Bills by party'}</div><div class="t2">${esc(outletById(sel)?.name || '')} · oldest first</div></div></div>
+    <div class="body">${g ? '' : outletSel}${body}</div>
+  </div>`;
+};
+ACT.openBills = () => go('bills');
+ACT.billsParty = (el) => go('bills', { outletId: S.billsOutlet, party: el.dataset.key });
+CHG.billsOutlet = (el) => { S.billsOutlet = el.value; S.route.outletId = el.value; render(); };
+
+// ---------- Bill photos & space: download bundle, free space ----------
+VIEWS.billsArchive = async () => {
+  const sp = await refreshBillSpace();
+  const per = bundlePeriod();
+  const keep = keepFrom(per);
+  const [pq, fq] = await Promise.all([
+    sb.from('bills').select('id', { count: 'exact', head: true }).is('downloaded_at', null).is('photos_deleted_at', null),
+    sb.from('bills').select('id', { count: 'exact', head: true }).not('downloaded_at', 'is', null).is('photos_deleted_at', null)
+      .or(`bill_date.lt.${keep},and(bill_date.is.null,date.lt.${keep})`),
+  ]);
+  const pending = pq.count || 0, freeable = fq.count || 0;
+  const inv = invoiceMb(sp), lim = bundleLimit();
+  return `<div class="screen wide">
+    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">Bill photos & space</div><div class="t2">Free storage limit 1 GB</div></div></div>
+    <div class="body">
+      <div class="card"><h3>Space used</h3>
+        <div class="row"><span class="l">Invoice photos</span><span><b>${sp ? inv.toFixed(0) + ' MB' : '—'}</b></span></div>
+        <div class="row"><span class="l">Payment screenshots (kept ${PROOF_KEEP_DAYS} days)</span><span>${sp ? Number(sp.proof_mb).toFixed(0) + ' MB' : '—'}</span></div>
+        <div class="small muted" style="margin-top:6px">You are asked to download the bundle when invoice photos reach ${lim} MB.</div>
+        ${sp && inv >= lim ? `<div class="banner b-short" style="margin-top:8px">Over ${lim} MB — please download the bundle below.</div>` : ''}
+      </div>
+      <div class="card"><h3>Download bundle</h3>
+        <div class="small muted" style="margin-bottom:8px">All invoice photos not downloaded before (${pending} bill${pending === 1 ? '' : 's'}), in one ZIP:<br>
+          <b>${per === 'week' ? 'Dec-2026_01-07' : 'Dec-2026_01-15'}_Camp</b> → <b>Party name</b> → <b>2026-12-03.jpg</b><br>
+          After you confirm the ZIP is saved, photos are deleted from DayClose except ${per === 'week' ? 'this week' : 'this month'}. Bill details always stay.</div>
+        <label class="f">Folders and keeping</label>
+        <div class="seg" style="margin:6px 0 10px">
+          <button class="${per === 'fortnight' ? 'on' : ''}" data-act="billPeriod" data-v="fortnight">By fortnight · keep this month</button>
+          <button class="${per === 'week' ? 'on' : ''}" data-act="billPeriod" data-v="week">By week · keep this week</button>
+        </div>
+        <button class="btn teal" data-act="makeBundle" ${pending ? '' : 'disabled'}>⬇ Download bundle (${pending} bill${pending === 1 ? '' : 's'})</button>
+        <div id="bundleStatus" class="small" style="margin-top:8px"></div>
+        <div class="small muted" style="margin-top:6px">Best on the computer (Chrome / Edge): it asks where to save the ZIP.</div>
+      </div>
+      ${freeable ? `<div class="card"><h3>Free space now</h3>
+        <div class="small muted" style="margin-bottom:8px">${freeable} bill${freeable === 1 ? '' : 's'} already downloaded and older than ${per === 'week' ? 'this week' : 'this month'}.</div>
+        <button class="btn ghost" data-act="freeBillPhotos">Delete these photos from DayClose</button></div>` : ''}
+    </div>
+  </div>`;
+};
+ACT.openBillsArchive = () => go('billsArchive');
+ACT.billPeriod = async (el) => {
+  const v = el.dataset.v;
+  const { error } = await sb.from('settings').update({ bill_bundle_period: v }).eq('id', 1);
+  if (error) return fail(error);
+  S.settings.bill_bundle_period = v; render();
+};
+ACT.freeBillPhotos = async (el) => {
+  if (!confirm('Delete the photos of bills you have already downloaded? Bill details stay in DayClose.')) return;
+  el.disabled = true;
+  try { const n = await freeOldPhotos(); toast(`${n} bill photo(s) deleted ✓`); } catch (e) { fail(e); }
+  render();
+};
+ACT.makeBundle = async (el) => {
+  const st = (t) => { const x = $('#bundleStatus'); if (x) x.textContent = t; };
+  el.disabled = true;
+  try {
+    st('Collecting bills…');
+    const { data: bills, error } = await sb.from('bills')
+      .select('id,outlet_id,party_name,party_id,bill_no,bill_date,date,image_path,image_paths')
+      .is('downloaded_at', null).is('photos_deleted_at', null).limit(10000);
+    if (error) throw error;
+    const per = bundlePeriod();
+    const files = []; const used = new Set();
+    for (const b of bills.sort((x, y) => billDate(x).localeCompare(billDate(y)))) {
+      const d = billDate(b); const paths = billPaths(b);
+      const dir = `${periodFolder(d, per, outletById(b.outlet_id)?.name || 'Outlet')}/${safeName(billParty(b))}`;
+      paths.forEach((p, k) => {
+        const base = `${d}${b.bill_no ? ' - ' + safeName(b.bill_no) : ''}${paths.length > 1 ? ' p' + (k + 1) : ''}`;
+        let name = `${dir}/${base}.jpg`, n = 2;
+        while (used.has(name.toLowerCase())) name = `${dir}/${base} (${n++}).jpg`;
+        used.add(name.toLowerCase());
+        files.push({ bill: b.id, path: p, name, date: d });
+      });
+    }
+    if (!files.length) { st(''); toast('No new bill photos'); el.disabled = false; return; }
+    st('Preparing download links…');
+    const urls = {};
+    for (let i = 0; i < files.length; i += 100) {
+      const { data, error: e2 } = await sb.storage.from('bills').createSignedUrls(files.slice(i, i + 100).map((f) => f.path), 3600);
+      if (e2) throw e2;
+      for (const x of data) if (x.signedUrl) urls[x.path] = x.signedUrl;
+    }
+    const zipName = `DayClose bills upto ${todayIST()}.zip`;
+    let target = null;
+    if (window.showSaveFilePicker) {
+      try { target = await window.showSaveFilePicker({ suggestedName: zipName, types: [{ description: 'ZIP file', accept: { 'application/zip': ['.zip'] } }] }); }
+      catch (e) { if (e.name === 'AbortError') { st(''); el.disabled = false; return; } }
+    }
+    const { downloadZip } = await import('https://esm.sh/client-zip@2.4.5');
+    const missing = new Set();
+    async function* gen() {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        st(`Adding photo ${i + 1} of ${files.length}…`);
+        const u = urls[f.path];
+        const res = u ? await fetch(u).catch(() => null) : null;
+        if (!res || !res.ok) { missing.add(f.bill); continue; }
+        yield { name: f.name, input: res, lastModified: new Date(f.date + 'T12:00:00') };
+      }
+    }
+    const zip = downloadZip(gen());
+    if (target) {
+      const w = await target.createWritable();
+      await zip.body.pipeTo(w);
+    } else {
+      const blob = await zip.blob();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = zipName;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    const ok = bills.filter((b) => billPaths(b).length && !missing.has(b.id));
+    st(`ZIP saved: ${files.length - [...missing].length} photo(s) from ${ok.length} bill(s).${missing.size ? ` ${missing.size} bill(s) could not be added and stay in DayClose.` : ''}`);
+    const per2 = per === 'week' ? 'this week' : 'this month';
+    if (!confirm(`Open the ZIP "${zipName}" and check the photos.\n\nIs it saved and opening correctly?\n\nOK = yes: DayClose remembers these bills as downloaded and deletes their photos (except ${per2}).\nCancel = not yet: nothing is deleted.`)) { el.disabled = false; return; }
+    for (let i = 0; i < ok.length; i += 200) {
+      const { error: e3 } = await sb.rpc('bills_mark_downloaded', { p_ids: ok.slice(i, i + 200).map((b) => b.id), p_bundle: zipName.replace(/\.zip$/, '') });
+      if (e3) throw e3;
+    }
+    st('Deleting downloaded photos…');
+    const n = await freeOldPhotos(per);
+    const sp = await refreshBillSpace();
+    toast(`Bundle done ✓ · ${n} bill photo(s) deleted`);
+    if (sp && invoiceMb(sp) >= bundleLimit() && per === 'fortnight') {
+      alert(`Invoice photos still use ${invoiceMb(sp).toFixed(0)} MB (this month's bills).\nSwitch "Folders and keeping" to "By week · keep this week" and tap "Free space now" to keep only this week's photos.`);
+    }
+    render();
+  } catch (e) { el.disabled = false; st(''); fail(e); }
+};
+
 async function afterLogin() {
   const { data: { user } } = await sb.auth.getUser();
   if (!user) return go('login', {}, true);
@@ -1956,6 +2203,7 @@ async function afterLogin() {
   subscribe();
   flushOutbox();
   savePushSub(true);  // keeps this phone's alerts linked to this login
+  if (['owner', 'manager'].includes(p.role)) houseKeep();  // old payment screenshots + storage size
   if (p.role === 'staff') return openChat(p.outlet_id, todayIST(), true);
   go('home', { date: todayIST() }, true);
 }

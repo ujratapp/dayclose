@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -55,6 +55,7 @@ const S = {
   sheet: null, draft: '', recording: false, dirty: false,
 };
 const outletById = (id) => S.outlets.find((o) => o.id === id);
+const posName = (id) => outletById(id)?.pos_name || 'Petpooja';
 const catById = (id) => S.cats.find((c) => c.id === id);
 
 // ---------------------------------------------------------------- navigation
@@ -397,7 +398,7 @@ VIEWS.home = async (r) => {
       <div class="name">${esc(o.name)}</div>
       ${badge(d?.status || 'open')}
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
-      ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter Petpooja sales</div>` : ''}
+      ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
     </button>`;
   }).join('');
   return `<div class="screen wide">
@@ -438,7 +439,6 @@ VIEWS.match = async (r) => {
   // QSR bills in Dwell POS: its sales come from Dwell automatically
   const isDwell = outletById(d.outlet_id)?.code === 'QSR';
   const dw = isDwell && d.status !== 'locked' ? await dwellFor(d.date) : null;
-  const posName = isDwell ? 'Dwell' : 'Petpooja';
   const ppValue = d.petpooja_sales ?? (dw && dw.total != null ? dw.total : '');
   const dwLine = !dw ? '' : dw.error
     ? `<div class="small" style="color:#b42318;margin-top:8px">Dwell: ${esc(dw.error)} <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Try again</button></div>`
@@ -446,10 +446,11 @@ VIEWS.match = async (r) => {
         ${d.petpooja_sales != null && Number(d.petpooja_sales) !== Number(dw.total) ? ` · <b style="color:#b42318">different from the matched figure</b>` : ''}
         <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Refresh</button></div>`;
   const diff = d.difference;
+  const pos = posName(d.outlet_id);
   const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
       <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
-      <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : 'Cash, online and Petpooja agree.'}</div></div>`;
-  const wa = `https://wa.me/?text=${encodeURIComponent(`DayClose · ${d.outlet_name} · ${fmtDate(d.date)}\n${diffText(diff)}\nPetpooja ${inr(d.petpooja_sales)} · Reported ${inr(d.expected_sales)}`)}`;
+      <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : `Cash, online and ${esc(pos)} agree.`}</div></div>`;
+  const wa = `https://wa.me/?text=${encodeURIComponent(`DayClose · ${d.outlet_name} · ${fmtDate(d.date)}\n${diffText(diff)}\n${pos} ${inr(d.petpooja_sales)} · Reported ${inr(d.expected_sales)}`)}`;
   const locked = d.status === 'locked';
   return `<div class="screen wide">
     <div class="topbar">
@@ -459,9 +460,9 @@ VIEWS.match = async (r) => {
     </div>
     <div class="body">
       ${d.status === 'open' && outletById(d.outlet_id)?.staff_entry ? `<div class="banner b-note">Staff have not closed this day yet.</div>` : ''}
-      ${d.status === 'submitted' ? `<div class="banner b-note">${esc(d.outlet_name)} has closed the day. Enter Petpooja sales to match.</div>` : ''}
+      ${d.status === 'submitted' ? `<div class="banner b-note">${esc(d.outlet_name)} has closed the day. Enter ${esc(pos)} sales to match.</div>` : ''}
       <div class="card">
-        <label class="f" for="pp">${posName} total sales – ${esc(d.outlet_name)} (₹)</label>
+        <label class="f" for="pp">${esc(pos)} total sales – ${esc(d.outlet_name)} (₹)</label>
         <div style="display:flex;gap:8px;margin-top:6px">
           <input class="in money" id="pp" type="number" inputmode="decimal" value="${ppValue}" placeholder="0" ${locked ? 'disabled' : ''}>
           ${locked ? '' : `<button class="btn teal" style="width:auto;padding:0 22px;height:66px" data-act="doMatch" data-day="${d.id}">Match</button>`}
@@ -478,8 +479,8 @@ VIEWS.match = async (r) => {
         <div class="row"><span class="l">+ Cancelled bills</span><span>${inr(d.cancelled)}</span></div>
         ${S.settings.comp_in_petpooja ? `<div class="row"><span class="l">+ Complimentary</span><span>${inr(d.complimentary)}</span></div>` : ''}
         <div class="hr"></div>
-        <div class="row b"><span>Petpooja should show</span><span>${inr(d.expected_sales)}</span></div>
-        ${d.petpooja_sales != null ? `<div class="row b"><span>Petpooja shows</span><span>${inr(d.petpooja_sales)}</span></div>` : ''}
+        <div class="row b"><span>${esc(pos)} should show</span><span>${inr(d.expected_sales)}</span></div>
+        ${d.petpooja_sales != null ? `<div class="row b"><span>${esc(pos)} shows</span><span>${inr(d.petpooja_sales)}</span></div>` : ''}
       </div>
       <div class="card">
         <h3>Cash & wallet (carried forward)</h3>
@@ -561,7 +562,7 @@ VIEWS.history = async (r) => {
       </div>
       <div class="card"><h3>Days</h3>
         <div class="tablewrap"><table>
-          <thead><tr><th>Date</th><th class="l">Outlet</th><th class="l">Status</th><th>Should be</th><th>Petpooja</th><th>Difference</th><th>Cash exp.</th><th>Wallet exp.</th><th>Closing cash</th></tr></thead>
+          <thead><tr><th>Date</th><th class="l">Outlet</th><th class="l">Status</th><th>Should be</th><th>POS sales</th><th>Difference</th><th>Cash exp.</th><th>Wallet exp.</th><th>Closing cash</th></tr></thead>
           <tbody>${days.map((d) => `<tr data-act="openDay" data-day="${d.id}" style="cursor:pointer">
             <td>${esc(fmtDate(d.date))}</td><td class="l">${esc(d.outlet_name)}</td><td class="l">${badge(d.status)}</td>
             <td>${inr(d.expected_sales)}</td><td>${d.petpooja_sales == null ? '—' : inr(d.petpooja_sales)}</td>

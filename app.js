@@ -435,6 +435,16 @@ VIEWS.match = async (r) => {
       ${e.proof_path ? `<button class="btn ghost sm" data-act="viewProof" data-path="${esc(e.proof_path)}">📎 Proof</button>` : ''}
       <div class="a">${inr(e.amount)}</div>
     </div>`).join('')}</div></div>`;
+  // QSR bills in Dwell POS: its sales come from Dwell automatically
+  const isDwell = outletById(d.outlet_id)?.code === 'QSR';
+  const dw = isDwell && d.status !== 'locked' ? await dwellFor(d.date) : null;
+  const posName = isDwell ? 'Dwell' : 'Petpooja';
+  const ppValue = d.petpooja_sales ?? (dw && dw.total != null ? dw.total : '');
+  const dwLine = !dw ? '' : dw.error
+    ? `<div class="small" style="color:#b42318;margin-top:8px">Dwell: ${esc(dw.error)} <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Try again</button></div>`
+    : `<div class="small" style="margin-top:8px">From Dwell: <b>${inr(dw.total)}</b> · ${dw.bills} bills${dw.counters?.length > 1 ? ' (' + dw.counters.map((c) => `${esc(c.name.replace(/^Wrapstick-/, ''))} ${inr(c.total)}`).join(', ') + ')' : ''}
+        ${d.petpooja_sales != null && Number(d.petpooja_sales) !== Number(dw.total) ? ` · <b style="color:#b42318">different from the matched figure</b>` : ''}
+        <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Refresh</button></div>`;
   const diff = d.difference;
   const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
       <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
@@ -451,11 +461,12 @@ VIEWS.match = async (r) => {
       ${d.status === 'open' && outletById(d.outlet_id)?.staff_entry ? `<div class="banner b-note">Staff have not closed this day yet.</div>` : ''}
       ${d.status === 'submitted' ? `<div class="banner b-note">${esc(d.outlet_name)} has closed the day. Enter Petpooja sales to match.</div>` : ''}
       <div class="card">
-        <label class="f" for="pp">Petpooja total sales – ${esc(d.outlet_name)} (₹)</label>
+        <label class="f" for="pp">${posName} total sales – ${esc(d.outlet_name)} (₹)</label>
         <div style="display:flex;gap:8px;margin-top:6px">
-          <input class="in money" id="pp" type="number" inputmode="decimal" value="${d.petpooja_sales ?? ''}" placeholder="0" ${locked ? 'disabled' : ''}>
+          <input class="in money" id="pp" type="number" inputmode="decimal" value="${ppValue}" placeholder="0" ${locked ? 'disabled' : ''}>
           ${locked ? '' : `<button class="btn teal" style="width:auto;padding:0 22px;height:66px" data-act="doMatch" data-day="${d.id}">Match</button>`}
         </div>
+        ${dwLine}
       </div>
       ${res}
       <div class="card">
@@ -1093,9 +1104,26 @@ ACT.openOutlet = async (el) => {
 ACT.openMatch = (el) => go('match', { dayId: el.dataset.day });
 ACT.openDay = (el) => go('match', { dayId: el.dataset.day });
 ACT.openChat = (el) => openChat(el.dataset.outlet, el.dataset.date);
+// ---- Dwell POS (QSR): sales total from the dwell-sales server function ----
+const dwellCache = new Map();
+async function dwellFor(date) {
+  if (dwellCache.has(date)) return dwellCache.get(date);
+  let out;
+  try {
+    const { data, error } = await sb.functions.invoke('dwell-sales', { body: { date } });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch (_) {}
+      out = { error: msg };
+    } else out = data;
+  } catch (e) { out = { error: String(e.message || e) }; }
+  if (!out.error) dwellCache.set(date, out);
+  return out;
+}
+ACT.dwellRefresh = (el) => { dwellCache.delete(el.dataset.date); refresh(); };
 ACT.doMatch = async (el) => {
   const v = $('#pp').value;
-  if (v === '') return toast('Enter Petpooja sales');
+  if (v === '') return toast('Enter the sales total');
   el.disabled = true;
   const { error } = await sb.rpc('match_day', { p_day: el.dataset.day, p_petpooja: num(v) });
   el.disabled = false;

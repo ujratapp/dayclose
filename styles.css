@@ -222,3 +222,8 @@ tfoot td{font-weight:700}
 .tile.sq .name{font-size:20px;font-weight:800}
 .tile.sq .big{font-size:18px}
 .tile.sq .sub{font-size:12px;line-height:1.25}
+/* live sales box at the bottom of a Today tile (QSR: Dwell) */
+.tile.sq .live{margin-top:auto;width:100%;background:var(--teal-l);color:var(--teal-d);border-radius:14px;padding:8px 6px;display:flex;flex-direction:column;align-items:center;gap:1px}
+.tile.sq .live .lv-k{font-size:11px;font-weight:700;letter-spacing:.02em}
+.tile.sq .live .lv-v{font-size:20px;font-weight:800;line-height:1.15}
+.tile.sq .live .lv-s{font-size:11px;opacity:.85}

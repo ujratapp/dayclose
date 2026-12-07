@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -399,8 +399,12 @@ VIEWS.home = async (r) => {
       ${badge(d?.status || 'open')}
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
       ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
+      ${hasLiveSales(o) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
     </button>`;
   }).join('');
+  setTimeout(() => loadLiveSales(date), 0);
+  clearInterval(liveTimer);
+  if (date === todayIST()) liveTimer = setInterval(() => { if (S.route.name === 'home') loadLiveSales(S.route.date || todayIST(), true); else clearInterval(liveTimer); }, 180000);
   return `<div class="screen wide">
     <div class="topbar">
       <div class="grow"><div class="t2">${esc(S.profile.name || 'Central Manager')}</div><div class="t1" style="font-size:20px;font-weight:700">Day Close</div></div>
@@ -1114,8 +1118,9 @@ ACT.openDay = (el) => go('match', { dayId: el.dataset.day });
 ACT.openChat = (el) => openChat(el.dataset.outlet, el.dataset.date);
 // ---- Dwell POS (QSR): sales total from the dwell-sales server function ----
 const dwellCache = new Map();
-async function dwellFor(date) {
-  if (dwellCache.has(date)) return dwellCache.get(date);
+async function dwellFor(date, fresh = false) {
+  const c = dwellCache.get(date);
+  if (c && !fresh && (date !== todayIST() || Date.now() - c.at < 120000)) return c;
   let out;
   try {
     const { data, error } = await sb.functions.invoke('dwell-sales', { body: { date } });
@@ -1125,8 +1130,27 @@ async function dwellFor(date) {
       out = { error: msg };
     } else out = data;
   } catch (e) { out = { error: String(e.message || e) }; }
-  if (!out.error) dwellCache.set(date, out);
+  if (!out.error) { out.at = Date.now(); dwellCache.set(date, out); }
   return out;
+}
+// Live sales on the Today tiles (Dwell for QSR now; Petpooja outlets later when its API comes)
+let liveTimer = null;
+const hasLiveSales = (o) => o.code === 'QSR' || (o.pos_name || '') === 'Dwell';
+function liveHtml(o, date) {
+  const w = dwellCache.get(date);
+  const today = date === todayIST();
+  if (!w) return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-s">loading…</span>`;
+  const t = new Date(w.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
+  return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-v">${inr(w.total)}</span><span class="lv-s">${w.bills} bills${today ? ' · ' + esc(t) : ''}</span>`;
+}
+async function loadLiveSales(date, fresh = false) {
+  if (!isAdmin()) return;
+  for (const o of S.outlets.filter(hasLiveSales)) {
+    const w = await dwellFor(date, fresh);
+    const el = document.getElementById('live-' + o.id);
+    if (!el) continue;
+    el.innerHTML = w.error ? `<span class="lv-k">Dwell</span><span class="lv-s">not available</span>` : liveHtml(o, date);
+  }
 }
 ACT.dwellRefresh = (el) => { dwellCache.delete(el.dataset.date); refresh(); };
 ACT.doMatch = async (el) => {

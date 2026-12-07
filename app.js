@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -235,7 +235,7 @@ const MODE_TAG = {
   adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary' },
 };
 function tagOf(e) {
-  if (e.kind === 'expense') return MODE_TAG.expense[e.mode] || '';
+  if (e.kind === 'expense') return (MODE_TAG.expense[e.mode] || '') + (e.source === 'cashbook' ? ' · CashBook' : '');
   if (e.kind === 'sale' && e.sub === 'other') return MODE_TAG.other[e.mode === 'cash' ? 'cash' : 'online'];
   return MODE_TAG[e.kind][e.sub] || '';
 }
@@ -590,12 +590,25 @@ VIEWS.wallet = async () => {
     sb.from('entries').select('*').eq('kind', 'expense').eq('mode', 'wallet').order('date', { ascending: false }).order('created_at', { ascending: false }).limit(60),
   ]);
   if (txq.error) throw txq.error; if (payq.error) throw payq.error;
+  const cbq = await sb.from('cashbook_events').select('id,type,status,info,amount,txn_date,outlet_id,phone,received_at,payload').order('received_at', { ascending: false }).limit(60);
+  const cbAll = cbq.error ? [] : cbq.data;
+  const cbBad = cbAll.filter((e) => ['held', 'error', 'unverified'].includes(e.status));
+  const cbWho = (e) => e.payload?.data?.merchant?.name || e.payload?.data?.upi_remark || e.payload?.data?.note || ({ 'virtual_account.transfer.out': 'Top-up', 'virtual_account.transfer.in': 'Taken back', 'virtual_account.loaded': 'Main account loaded' }[e.type] || e.type);
+  const L = S.cbLast;
+  const cbCard = cbq.error ? '' : `<div class="card"><h3>CashBook</h3>
+    <button class="btn teal" data-act="cbImport" style="margin-bottom:8px">Import CashBook file (Excel)</button>
+    <div class="small muted" style="margin-bottom:6px">CashBook → All Reports → Generate New Report → <b>Consolidated Company Account Statement</b> → Excel. Pick the file here. Old rows are skipped, so any date range is fine.</div>
+    ${L ? `<div class="banner b-ok small">Last import: <b>${L.added}</b> added · ${L.matched} matched with entries made by hand · ${L.seen_before} already imported${L.to_check ? ` · <b>${L.to_check}</b> need a category (marked ⚠ below)` : ''}${L.held ? ` · ${L.held} on locked days` : ''}${L.errors ? ` · ${L.errors} errors` : ''}</div>` : ''}
+    <div class="small muted" style="margin-bottom:6px">${cbAll.length ? `Last message ${esc(new Date(cbAll[0].received_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : 'No message from CashBook yet'}</div>
+    ${cbBad.length ? `<div class="list">${cbBad.map((e) => `<div class="li"><div class="grow"><div class="t">${esc(cbWho(e))}</div><div class="s">${esc(outletById(e.outlet_id)?.name || e.phone || '')}${e.txn_date ? ' · ' + esc(fmtDate(e.txn_date)) : ''} · ${esc(e.info || e.status)}</div></div>${e.amount != null ? `<div class="a">${inr(e.amount)}</div>` : ''}${e.status !== 'unverified' ? `<button class="btn sm" data-act="cbRetry" data-id="${esc(e.id)}">Try again</button>` : ''}<button class="btn sm ghost" data-act="cbDismiss" data-id="${esc(e.id)}">Done by hand</button></div>`).join('')}</div>` : (cbAll.length ? '<div class="small" style="color:var(--teal-d)">✓ Everything from CashBook is entered</div>' : '')}
+  </div>`;
   return `<div class="screen wide">
     <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Wallets</div><div class="t2">Money issued to outlets for payments</div></div></div>
     <div class="body">
       <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
+      ${cbCard}
       <div class="card"><h3>Money issued · tap to edit</h3><div class="list">${txq.data.map((t) => `<button class="li" data-act="editWallet" data-id="${t.id}"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
-      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}${e.proof_path ? ' · 📎 proof' : ''}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
+      <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}${e.proof_path ? ' · 📎 proof' : ''}${e.source === 'cashbook' ? ' · CashBook' : ''}${e.needs_review ? ' · ⚠ choose category' : ''}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
     </div>
     ${adminNav('wallet')}
   </div>`;
@@ -1233,6 +1246,45 @@ ACT.topup = (el) => openSheet({
   },
 });
 
+// CashBook Excel → DayClose (the database does the matching; see 17_cashbook_import.sql)
+ACT.cbImport = async () => {
+  document.getElementById('dc-picker')?.remove();
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.xlsx,.xls,.csv'; inp.id = 'dc-picker'; inp.style.display = 'none';
+  const file = await new Promise((res) => { inp.addEventListener('change', () => res(inp.files?.[0] || null), { once: true }); document.body.appendChild(inp); inp.click(); });
+  if (!file) return;
+  toast('Reading the CashBook file…', 8000);
+  try {
+    const XLSX = await import('https://esm.sh/xlsx@0.18.5');
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, { raw: false, defval: null })
+      .filter((r) => r['Txn Id'] && r['Type']);
+    if (!rows.length || !('Debit' in rows[0] || 'Credit' in rows[0])) throw new Error('This is not the CashBook "Consolidated Company Account Statement" file');
+    const tot = { rows: 0, new: 0, seen_before: 0, not_used: 0, added: 0, matched: 0, other_wallet: 0, held: 0, errors: 0, to_check: 0 };
+    for (let i = 0; i < rows.length; i += 200) {
+      toast(`Importing ${Math.min(i + 200, rows.length)} of ${rows.length}…`, 8000);
+      const { data, error } = await sb.rpc('cashbook_import', { p_rows: rows.slice(i, i + 200) });
+      if (error) throw error;
+      for (const k of Object.keys(tot)) tot[k] += Number(data?.[k] || 0);
+    }
+    S.cbLast = tot;
+    toast(`CashBook: ${tot.added} added, ${tot.matched} matched, ${tot.seen_before} already there`, 5000);
+    render();
+  } catch (e) { fail(e); }
+};
+ACT.cbRetry = async (el) => {
+  const { data, error } = await sb.rpc('cashbook_retry', { p_event_id: el.dataset.id });
+  if (error) return toast(error.message);
+  toast(data === 'done' ? 'Entered ✓' : data === 'held' ? 'Day is still locked' : 'Could not enter — see note');
+  render();
+};
+ACT.cbDismiss = async (el) => {
+  if (!confirm('Mark this CashBook item as entered by hand?')) return;
+  const { error } = await sb.rpc('cashbook_dismiss', { p_event_id: el.dataset.id });
+  if (error) return toast(error.message);
+  render();
+};
 ACT.editWallet = async (el) => {
   const { data: t, error } = await sb.from('wallet_txns').select('*').eq('id', el.dataset.id).single();
   if (error) return fail(error);

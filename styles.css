@@ -227,3 +227,12 @@ tfoot td{font-weight:700}
 .tile.sq .live .lv-k{font-size:11px;font-weight:700;letter-spacing:.02em}
 .tile.sq .live .lv-v{font-size:20px;font-weight:800;line-height:1.15}
 .tile.sq .live .lv-s{font-size:11px;opacity:.85}
+/* Today tiles: never wider than the screen; rectangles (taller) so the live sales box fits at the bottom */
+.tiles.sqgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:760px){.tiles.sqgrid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.tiles.sqgrid > .tile{min-width:0}
+.tile.sq{aspect-ratio:auto;min-height:170px;overflow:hidden}
+.tile.sq .name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile.sq .live{box-sizing:border-box;max-width:100%}
+.tile.sq .live .lv-v{font-size:18px;white-space:nowrap}
+.tile.sq .live .lv-s{white-space:normal;text-align:center}

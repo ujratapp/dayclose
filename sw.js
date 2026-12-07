@@ -2,7 +2,7 @@
 // App files: network first (so every update reaches phones automatically), cache as backup when offline.
 // Library from esm.sh: cache first (its URL contains the version).
 // Supabase data is never cached here.
-const CACHE = 'dayclose-v26';
+const CACHE = 'dayclose-v27';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'wrapstick-logo.webp?v=2'];
 
 self.addEventListener('install', (e) => {

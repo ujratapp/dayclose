@@ -89,13 +89,13 @@ function measure(lm, box) {
 
 // one frame: { m, det } or a problem text
 async function look(f, video, withDesc = false) {
-  const opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+  const opts = new f.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 });
   const all = await f.detectAllFaces(video, opts);
   if (!all.length) return { problem: 'Face not seen · चेहरा कैमरे के सामने लाएँ' };
   const big = all.filter((d) => d.box.width > video.videoWidth * 0.12);
   if (big.length > 1) return { problem: 'Only one person in front of the camera · केवल एक व्यक्ति' };
   const box = (big[0] || all[0]).box;
-  if (box.width < video.videoWidth * 0.22) return { problem: 'Come closer · थोड़ा पास आएँ' };
+  if (box.width < video.videoWidth * 0.15) return { problem: 'Come closer · थोड़ा पास आएँ' };
   let q = f.detectSingleFace(video, opts).withFaceLandmarks();
   if (withDesc) q = q.withFaceDescriptor();
   const det = await q;
@@ -104,13 +104,14 @@ async function look(f, video, withDesc = false) {
 }
 
 const CHALLENGES = [
-  { key: 'blink', text: 'Blink your eyes twice · दो बार पलकें झपकाएँ' },
-  { key: 'turn', text: 'Turn your head to one side, then back · सिर एक तरफ़ घुमाएँ, फिर सीधा' },
-  { key: 'nod', text: 'Look up, then look down · ऊपर देखें, फिर नीचे' },
+  { key: 'turn', text: 'Turn your head a little to the side · सिर थोड़ा सा बगल में घुमाएँ' },
+  { key: 'nod', text: 'Nod your head (yes) · सिर हाँ में हिलाएँ' },
+  { key: 'blink', text: 'Blink your eyes · पलकें झपकाएँ' },
 ];
 function pickChallenges(n = 2) {
-  const a = [...CHALLENGES].sort(() => Math.random() - 0.5);
-  return a.slice(0, n);
+  // head moves first (easiest to see), blink only when 3 moves are asked
+  const head = CHALLENGES.filter((c) => c.key !== 'blink').sort(() => Math.random() - 0.5);
+  return [...head, CHALLENGES.find((c) => c.key === 'blink')].slice(0, n);
 }
 
 // Runs the moving-selfie check and returns faceprints taken during it.
@@ -128,7 +129,7 @@ async function liveCapture(s, f, { wantDescs = 2, steps = 2, isCancelled }) {
   s.say('Look at the camera · कैमरे में देखें');
   let steady = 0, base = null;
   const t0 = Date.now();
-  while (steady < 4) {
+  while (steady < 3) {
     check();
     if (Date.now() - t0 > 30000) throw new Error('Face not seen clearly. Try with more light.');
     const r = await look(f, s.video);
@@ -139,35 +140,47 @@ async function liveCapture(s, f, { wantDescs = 2, steps = 2, isCancelled }) {
   }
   await grabDesc();
 
-  // 2. random movements
-  const list = pickChallenges(steps);
+  // 2. random movement(s) — small moves are enough; a still photo cannot move at all
+  let list = pickChallenges(steps);
   for (let i = 0; i < list.length; i++) {
-    const c = list[i];
+    let c = list[i];
     s.say(c.text, 'go');
-    s.bar(((i) / list.length) * 100);
-    let done = false, phase = 0, blinks = 0, closed = false, lost = 0;
-    const tc = Date.now();
+    s.bar(0);
+    let done = false, phase = 0, closed = false, lost = 0, peak = 0, switched = false;
+    let tc = Date.now();
     while (!done) {
       check();
-      if (Date.now() - tc > 15000) throw new Error('Movement not seen. Please try again and follow the instruction.');
+      if (Date.now() - tc > 20000) {
+        // not seen: try one other, easier move once before giving up
+        if (!switched) {
+          switched = true;
+          c = CHALLENGES.find((x) => x.key !== c.key && x.key !== 'blink') || CHALLENGES[0];
+          s.say(c.text, 'go'); s.sub('Slowly · धीरे-धीरे');
+          phase = 0; peak = 0; tc = Date.now(); continue;
+        }
+        throw new Error('Movement not seen. Hold the phone steady and move your head slowly.');
+      }
       const r = await look(f, s.video);
-      if (r.problem) { s.sub(r.problem); if (++lost > 25) throw new Error('Face lost. Try again.'); await sleep(80); continue; }
-      s.sub('');
+      if (r.problem) { s.sub(r.problem); if (++lost > 60) throw new Error('Face lost. Try again.'); await sleep(60); continue; }
       const m = r.m;
       if (c.key === 'blink') {
-        if (!closed && m.ear < base.ear * 0.72) closed = true;
-        if (closed && m.ear > base.ear * 0.88) { closed = false; blinks++; s.sub(`Blink ${blinks} ✓`); }
-        if (blinks >= 2) done = true;
-      } else if (c.key === 'turn') {
-        if (phase === 0 && Math.abs(m.yaw - base.yaw) > 0.16) { phase = 1; s.sub('Now back to the front · अब सीधा'); }
-        if (phase === 1 && Math.abs(m.yaw - base.yaw) < 0.07) done = true;
-      } else if (c.key === 'nod') {
-        if (phase === 0 && Math.abs(m.pitch - base.pitch) > 0.08) { phase = 1; s.sub('Now the other way · अब दूसरी तरफ़'); var first = Math.sign(m.pitch - base.pitch); }
-        if (phase === 1 && Math.sign(m.pitch - base.pitch) === -first && Math.abs(m.pitch - base.pitch) > 0.06) done = true;
+        const drop = 1 - m.ear / base.ear;
+        peak = Math.max(peak, drop);
+        s.bar(Math.min(100, (drop / 0.18) * 100));
+        if (!closed && drop > 0.18) closed = true;
+        if (closed && drop < 0.08) done = true;
+      } else {
+        const v = c.key === 'turn' ? Math.abs(m.yaw - base.yaw) : Math.abs(m.pitch - base.pitch);
+        const need = c.key === 'turn' ? 0.08 : 0.04;
+        if (phase === 0) {
+          s.bar(Math.min(100, (v / need) * 100));
+          if (v > need) { phase = 1; s.sub('Good ✓ now back to the front · अब सीधा'); }
+        } else if (v < need * 0.5) done = true;
       }
-      await sleep(60);
+      if (!done && phase === 0 && !closed) s.sub(r.problem ? r.problem : '');
+      await sleep(40);
     }
-    s.bar(((i + 1) / list.length) * 100);
+    s.bar(100); s.sub('✓');
     await grabDesc();
   }
 
@@ -227,7 +240,7 @@ export async function facePunch({ sb, outletId, staffList, onDone }) {
       while (true) {
         let descs;
         try {
-          descs = await liveCapture(s, f, { wantDescs: 3, steps: 2, isCancelled });
+          descs = await liveCapture(s, f, { wantDescs: 3, steps: 1, isCancelled });
         } catch (e) {
           if (e instanceof Cancelled) throw e;
           fails++;
@@ -292,7 +305,7 @@ export async function faceRegister({ sb, person, needRegistrar, onDone }) {
         await sleep(2500);
       }
       s.sub('By registering, this person agrees that DayClose keeps a faceprint (numbers, not a photo) for attendance.');
-      const descs = await liveCapture(s, f, { wantDescs: 5, steps: 3, isCancelled });
+      const descs = await liveCapture(s, f, { wantDescs: 5, steps: 2, isCancelled });
       s.say('Saving… · सेव हो रहा है');
       const { error } = await sb.rpc('att_face_enroll', { p_staff: person.id, p_descs: descs.map(round), p_registrar: registrar });
       if (error) throw error;

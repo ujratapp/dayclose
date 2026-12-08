@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -289,7 +289,19 @@ const istHour = () => Number(new Date().toLocaleString('en-GB', { timeZone: CONF
 const hhmm = (t) => new Date(t).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
 let faceMod = null;
 const face = async () => (faceMod ||= await import('./face.js'));
-async function attLoad(date, withFaces = false) {
+// cached for 60 s so normal entry screens stay fast; punches / marks pass fresh = true
+const attCache = new Map();
+function attLoad(date, withFaces = false, fresh = false) {
+  const key = date + (withFaces ? ':f' : '');
+  const hit = attCache.get(key);
+  if (!fresh && hit && Date.now() - hit.t < 60000) return hit.p;
+  // attendance must never hold up the day screen: give up after 6 s and show the screen without it
+  const p = Promise.race([attFetch(date, withFaces), new Promise((r) => setTimeout(() => r({ staff: [], on: false, slow: true }), 6000))])
+    .catch(() => ({ staff: [], on: false }));
+  attCache.set(key, { t: Date.now(), p });
+  return p;
+}
+async function attFetch(date, withFaces) {
   const [a, b, c, f] = await Promise.all([
     sb.from('outlet_staff').select('*').eq('active', true).order('sort').order('name'),
     sb.from('staff_attendance').select('*').eq('date', date),
@@ -341,6 +353,7 @@ function attBlock(att, outletId, date) {
 
 VIEWS.chat = async (r) => {
   const outlet = outletById(r.outletId);
+  const attP = attLoad(r.date);
   const [sumQ, entQ, msgQ, walQ] = await Promise.all([
     sb.from('day_summary').select('*').eq('id', r.dayId).maybeSingle(),
     sb.from('entries').select('*').eq('day_id', r.dayId).order('created_at'),
@@ -348,8 +361,7 @@ VIEWS.chat = async (r) => {
     sb.rpc('wallet_balance', { p_outlet: r.outletId, p_date: r.date }),
   ]);
   for (const x of [sumQ, entQ, msgQ]) if (x.error) throw x.error;
-  const billSet = await billEntrySet(r.outletId, r.date);
-  const att = await attLoad(r.date);
+  const [billSet, att] = await Promise.all([billEntrySet(r.outletId, r.date), attP]);
   const d = sumQ.data;
   const pending = obGet().filter((e) => e.day_id === r.dayId).map((e) => ({ ...e, _pending: true }));
   const timeline = [
@@ -438,10 +450,9 @@ function adminNav(on) {
 VIEWS.home = async (r) => {
   const date = r.date || todayIST();
   const outlets = S.outlets.filter((o) => o.kind === 'outlet');
-  const { data, error } = await sb.from('day_summary').select('*').eq('date', date);
+  const [{ data, error }, att] = await Promise.all([sb.from('day_summary').select('*').eq('date', date), attLoad(date)]);
   if (error) throw error;
   const byOutlet = Object.fromEntries(data.map((d) => [d.outlet_id, d]));
-  const att = await attLoad(date);
   S.att = att;
   const attLine = (o) => {
     if (!att.on || !['CAMP', 'KONDHWA'].includes(String(o.code || '').toUpperCase()) && !att.staff.some((p) => p.where === o.id)) return '';
@@ -1203,22 +1214,22 @@ ACT.confirmClose = async (el) => {
 ACT.facePunch = async (el) => {
   const outletId = el.dataset.outlet;
   const list = (S.att?.staff || []).map((p) => ({ id: p.id, name: p.name }));
-  (await face()).facePunch({ sb, outletId, staffList: list, onDone: () => refresh() });
+  (await face()).facePunch({ sb, outletId, staffList: list, onDone: () => { attCache.clear(); refresh(); } });
 };
 ACT.faceRegister = async (el) => {
   const p = (S.outletStaff || S.att?.staff || []).find((x) => x.id === el.dataset.id);
   if (!p) return;
   closeSheet();
-  (await face()).faceRegister({ sb, person: { id: p.id, name: p.name }, needRegistrar: !isAdmin() && !S.settings.face_open, onDone: () => refresh() });
+  (await face()).faceRegister({ sb, person: { id: p.id, name: p.name }, needRegistrar: !isAdmin() && !S.settings.face_open, onDone: () => { attCache.clear(); refresh(); } });
 };
 ACT.staffFaceList = async () => {
-  const att = await attLoad(todayIST(), true);
+  const att = await attLoad(todayIST(), true, true);
   S.att = att;
   openSheet({ type: 'faceList' });
 };
 ACT.attOpen = async (el) => {
   const date = el.dataset.date || todayIST();
-  S.att = await attLoad(date, true);
+  S.att = await attLoad(date, true, true);
   openSheet({ type: 'attDetail', date });
 };
 ACT.attMark = async (el) => {
@@ -1226,12 +1237,12 @@ ACT.attMark = async (el) => {
   const cur = p?.mark === el.dataset.s;
   const { error } = await sb.rpc('att_mark', { p_staff: el.dataset.id, p_date: S.sheet.date, p_status: cur ? '' : el.dataset.s });
   if (error) return toast(error.message);
-  S.att = await attLoad(S.sheet.date, true); renderSheet(); refresh();
+  attCache.clear(); S.att = await attLoad(S.sheet.date, true, true); renderSheet(); refresh();
 };
 ACT.attDecide = async (el) => {
   const { error } = await sb.rpc('att_punch_decide', { p_id: el.dataset.id, p_ok: el.dataset.ok === '1' });
   if (error) return toast(error.message);
-  S.att = await attLoad(S.sheet.date, true); renderSheet(); refresh();
+  attCache.clear(); S.att = await attLoad(S.sheet.date, true, true); renderSheet(); refresh();
 };
 ACT.attManual = (el) => {
   const p = S.att.staff.find((x) => x.id === el.dataset.id);
@@ -1646,7 +1657,7 @@ ACT.checkUpdate = async () => {
 
 ACT.formSave = async (el) => {
   el.disabled = true;
-  try { await S.sheet.onSave(readForm()); closeSheet(); refresh(); toast('Saved ✓'); }
+  try { await S.sheet.onSave(readForm()); attCache.clear(); closeSheet(); refresh(); toast('Saved ✓'); }
   catch (e) { el.disabled = false; fail(e); }
 };
 ACT.formDelete = async (el) => {
@@ -2473,6 +2484,23 @@ async function afterLogin() {
   if (p.role === 'staff') return openChat(p.outlet_id, todayIST(), true);
   go('home', { date: todayIST() }, true);
 }
+// If the app is still on the logo after 20 s (very slow internet, stuck old files), offer a way out
+function bootWatchdog() {
+  setTimeout(() => {
+    if (!document.querySelector('#app .splash')) return;
+    const el = document.querySelector('#app');
+    el.innerHTML = `<div class="login"><div class="logo">DayClose</div>
+      <div class="banner b-note">Taking too long to open. Check the internet, then tap Try again.<br>बहुत देर हो रही है — इंटरनेट देखें, फिर Try again दबाएँ।</div>
+      <button class="btn teal" onclick="location.reload()">Try again</button>
+      <button class="btn ghost" id="dc-fresh">Load fresh app files</button></div>`;
+    document.getElementById('dc-fresh').onclick = async () => {
+      try { for (const r of (await navigator.serviceWorker?.getRegistrations?.()) || []) await r.unregister(); } catch {}
+      try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
+      location.reload();
+    };
+  }, 20000);
+}
+bootWatchdog();
 async function boot() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

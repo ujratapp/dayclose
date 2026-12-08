@@ -1,0 +1,320 @@
+// =====================================================================
+// DayClose · face punch (selfie attendance)
+// The camera picture never leaves the phone and is never saved. The phone
+// turns the face into a "faceprint" (128 numbers) and sends only that; the
+// database decides who it is. A random "moving selfie" check (blink, turn
+// head, look up/down) stops someone using a photo of another person.
+// Library: face-api (vladmandic) from jsDelivr, cached by the app after first use.
+// =====================================================================
+const LIB = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.esm.js';
+const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+let api = null;
+
+async function loadApi(onStatus) {
+  if (api) return api;
+  onStatus?.('Getting face reader ready… (first time takes a minute)');
+  const f = await import(LIB);
+  await f.tf.ready();
+  await Promise.all([
+    f.nets.tinyFaceDetector.loadFromUri(MODELS),
+    f.nets.faceLandmark68Net.loadFromUri(MODELS),
+    f.nets.faceRecognitionNet.loadFromUri(MODELS),
+  ]);
+  api = f;
+  return f;
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+// ---- overlay UI (lives outside the normal screen so app refreshes don't touch it)
+function ui() {
+  let root = document.getElementById('face-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'face-root';
+    document.body.appendChild(root);
+  }
+  return root;
+}
+function shell(title) {
+  const root = ui();
+  root.innerHTML = `<div class="fc">
+    <div class="fc-top"><b>${esc(title)}</b><button class="fc-x" aria-label="Close" data-fc="close">×</button></div>
+    <div class="fc-cam"><video playsinline muted autoplay></video><div class="fc-ring"></div></div>
+    <div class="fc-say"></div><div class="fc-sub"></div><div class="fc-bar"><i></i></div>
+    <div class="fc-actions"></div>
+  </div>`;
+  return {
+    root,
+    video: root.querySelector('video'),
+    say: (t, cls = '') => { const e = root.querySelector('.fc-say'); e.innerHTML = t; e.className = 'fc-say ' + cls; },
+    sub: (t) => { root.querySelector('.fc-sub').innerHTML = t || ''; },
+    bar: (p) => { root.querySelector('.fc-bar i').style.width = Math.max(0, Math.min(100, p)) + '%'; },
+    ring: (cls) => { root.querySelector('.fc-ring').className = 'fc-ring ' + (cls || ''); },
+    actions: (html) => { root.querySelector('.fc-actions').innerHTML = html; },
+  };
+}
+function closeUi() {
+  const root = document.getElementById('face-root');
+  if (root) root.innerHTML = '';
+}
+
+class Cancelled extends Error {}
+
+async function startCamera(video) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('This phone browser cannot open the camera');
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  video.srcObject = stream;
+  await new Promise((r) => { if (video.readyState >= 2) r(); else video.onloadeddata = r; });
+  await video.play().catch(() => {});
+  return () => stream.getTracks().forEach((t) => t.stop());
+}
+
+// ---- face measurements from the 68 landmark points
+function measure(lm, box) {
+  const p = lm.positions;
+  const ear = (a) => (dist(p[a + 1], p[a + 5]) + dist(p[a + 2], p[a + 4])) / (2 * dist(p[a], p[a + 3]));
+  const eyeL = p[36], eyeR = p[45], nose = p[30], chin = p[8];
+  const mid = { x: (eyeL.x + eyeR.x) / 2, y: (eyeL.y + eyeR.y) / 2 };
+  const eyeD = dist(eyeL, eyeR);
+  return {
+    ear: (ear(36) + ear(42)) / 2,
+    yaw: (nose.x - mid.x) / eyeD, // turns sideways
+    pitch: (nose.y - mid.y) / (chin.y - mid.y), // looks up / down
+    size: box.width,
+  };
+}
+
+// one frame: { m, det } or a problem text
+async function look(f, video, withDesc = false) {
+  const opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+  const all = await f.detectAllFaces(video, opts);
+  if (!all.length) return { problem: 'Face not seen · चेहरा कैमरे के सामने लाएँ' };
+  const big = all.filter((d) => d.box.width > video.videoWidth * 0.12);
+  if (big.length > 1) return { problem: 'Only one person in front of the camera · केवल एक व्यक्ति' };
+  const box = (big[0] || all[0]).box;
+  if (box.width < video.videoWidth * 0.22) return { problem: 'Come closer · थोड़ा पास आएँ' };
+  let q = f.detectSingleFace(video, opts).withFaceLandmarks();
+  if (withDesc) q = q.withFaceDescriptor();
+  const det = await q;
+  if (!det) return { problem: 'Face not seen · चेहरा कैमरे के सामने लाएँ' };
+  return { det, m: measure(det.landmarks, det.detection.box) };
+}
+
+const CHALLENGES = [
+  { key: 'blink', text: 'Blink your eyes twice · दो बार पलकें झपकाएँ' },
+  { key: 'turn', text: 'Turn your head to one side, then back · सिर एक तरफ़ घुमाएँ, फिर सीधा' },
+  { key: 'nod', text: 'Look up, then look down · ऊपर देखें, फिर नीचे' },
+];
+function pickChallenges(n = 2) {
+  const a = [...CHALLENGES].sort(() => Math.random() - 0.5);
+  return a.slice(0, n);
+}
+
+// Runs the moving-selfie check and returns faceprints taken during it.
+// Throws Cancelled if closed. wantDescs = how many faceprints to collect.
+async function liveCapture(s, f, { wantDescs = 2, steps = 2, isCancelled }) {
+  const descs = [];
+  const check = () => { if (isCancelled()) throw new Cancelled(); };
+  const grabDesc = async () => {
+    const r = await look(f, s.video, true);
+    if (r.det?.descriptor && r.det.detection.score > 0.6) descs.push(Array.from(r.det.descriptor));
+    return r;
+  };
+
+  // 1. steady face, first faceprint
+  s.say('Look at the camera · कैमरे में देखें');
+  let steady = 0, base = null;
+  const t0 = Date.now();
+  while (steady < 4) {
+    check();
+    if (Date.now() - t0 > 30000) throw new Error('Face not seen clearly. Try with more light.');
+    const r = await look(f, s.video);
+    if (r.problem) { s.sub(r.problem); s.ring('bad'); steady = 0; await sleep(120); continue; }
+    s.sub(''); s.ring('ok'); steady++;
+    base = base ? { ear: (base.ear * 3 + r.m.ear) / 4, yaw: (base.yaw * 3 + r.m.yaw) / 4, pitch: (base.pitch * 3 + r.m.pitch) / 4 } : r.m;
+    await sleep(80);
+  }
+  await grabDesc();
+
+  // 2. random movements
+  const list = pickChallenges(steps);
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    s.say(c.text, 'go');
+    s.bar(((i) / list.length) * 100);
+    let done = false, phase = 0, blinks = 0, closed = false, lost = 0;
+    const tc = Date.now();
+    while (!done) {
+      check();
+      if (Date.now() - tc > 15000) throw new Error('Movement not seen. Please try again and follow the instruction.');
+      const r = await look(f, s.video);
+      if (r.problem) { s.sub(r.problem); if (++lost > 25) throw new Error('Face lost. Try again.'); await sleep(80); continue; }
+      s.sub('');
+      const m = r.m;
+      if (c.key === 'blink') {
+        if (!closed && m.ear < base.ear * 0.72) closed = true;
+        if (closed && m.ear > base.ear * 0.88) { closed = false; blinks++; s.sub(`Blink ${blinks} ✓`); }
+        if (blinks >= 2) done = true;
+      } else if (c.key === 'turn') {
+        if (phase === 0 && Math.abs(m.yaw - base.yaw) > 0.16) { phase = 1; s.sub('Now back to the front · अब सीधा'); }
+        if (phase === 1 && Math.abs(m.yaw - base.yaw) < 0.07) done = true;
+      } else if (c.key === 'nod') {
+        if (phase === 0 && Math.abs(m.pitch - base.pitch) > 0.08) { phase = 1; s.sub('Now the other way · अब दूसरी तरफ़'); var first = Math.sign(m.pitch - base.pitch); }
+        if (phase === 1 && Math.sign(m.pitch - base.pitch) === -first && Math.abs(m.pitch - base.pitch) > 0.06) done = true;
+      }
+      await sleep(60);
+    }
+    s.bar(((i + 1) / list.length) * 100);
+    await grabDesc();
+  }
+
+  // 3. a few more faceprints looking straight
+  s.say('Look straight at the camera · सीधे देखें', 'go');
+  let tries = 0;
+  while (descs.length < wantDescs && tries < 30) { check(); tries++; await grabDesc(); await sleep(150); }
+  if (descs.length < Math.min(2, wantDescs)) throw new Error('Face not read well. Try with more light.');
+  // the same face must be there from start to end (no swapping phone / person)
+  const d0 = descs[0], dN = descs[descs.length - 1];
+  const e = Math.sqrt(d0.reduce((a, v, k) => a + (v - dN[k]) ** 2, 0));
+  if (e > 0.5) throw new Error('The face changed during the check. Try again.');
+  return descs;
+}
+
+function avg(descs) {
+  const out = new Array(128).fill(0);
+  for (const d of descs) for (let i = 0; i < 128; i++) out[i] += d[i] / descs.length;
+  return out.map((v) => Math.round(v * 1e6) / 1e6);
+}
+const round = (d) => d.map((v) => Math.round(v * 1e6) / 1e6);
+
+// Generic flow wrapper: opens the camera, runs body(s, f, isCancelled), always cleans up.
+async function withCamera(title, body) {
+  const s = shell(title);
+  let cancelled = false, stop = null;
+  s.root.querySelector('[data-fc="close"]').onclick = () => { cancelled = true; stop?.(); closeUi(); };
+  try {
+    s.say('Opening camera… · कैमरा खुल रहा है');
+    const f = await loadApi((t) => s.say(t));
+    if (cancelled) throw new Cancelled();
+    stop = await startCamera(s.video);
+    return await body(s, f, () => cancelled);
+  } finally {
+    stop?.();
+  }
+}
+
+function resultScreen(s, html, cls, buttons = '<button class="btn teal" data-fc="close2">OK</button>') {
+  s.video.srcObject = null;
+  s.root.querySelector('.fc-cam').classList.add('done');
+  s.say(html, cls);
+  s.sub('');
+  s.bar(100);
+  s.actions(buttons);
+  const b = s.root.querySelector('[data-fc="close2"]');
+  if (b) b.onclick = closeUi;
+}
+
+// ===================== PUBLIC =====================
+
+/** Punch in / out at an outlet phone. staffList: [{id,name}] for the "not recognised" fallback. */
+export async function facePunch({ sb, outletId, staffList, onDone }) {
+  let fails = 0;
+  try {
+    await withCamera('Punch in / out · हाज़िरी', async (s, f, isCancelled) => {
+      while (true) {
+        let descs;
+        try {
+          descs = await liveCapture(s, f, { wantDescs: 3, steps: 2, isCancelled });
+        } catch (e) {
+          if (e instanceof Cancelled) throw e;
+          fails++;
+          if (fails >= 3) return notRecognised(s);
+          s.say(esc(e.message), 'bad'); s.ring('bad'); await sleep(2200); continue;
+        }
+        s.say('Checking… · जाँच हो रही है');
+        const { data, error } = await sb.rpc('att_face_punch', { p_outlet: outletId, p_desc: avg(descs) });
+        if (error) throw error;
+        if (data.status === 'ok' || data.status === 'repeat') {
+          const t = new Date(data.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+          const inOut = data.kind === 'in' ? 'IN · आए' : 'OUT · गए';
+          resultScreen(s, `✓ ${esc(data.name)}<br><span class="big">${inOut} ${esc(t)}</span>${data.status === 'repeat' ? '<br><small>Already punched just now</small>' : ''}`, 'ok');
+          onDone?.();
+          return;
+        }
+        fails++;
+        if (fails >= 3) return notRecognised(s);
+        s.say(`Face not recognised (try ${fails} of 3) · पहचान नहीं हुई`, 'bad'); s.ring('bad');
+        await sleep(2200);
+      }
+    });
+  } catch (e) {
+    if (e instanceof Cancelled) return;
+    showError(e);
+  }
+
+  function notRecognised(s) {
+    return new Promise((resolve) => {
+      resultScreen(s, 'Face not recognised · पहचान नहीं हुई<br><small>Pick your name — the manager will approve it · अपना नाम चुनें</small>', 'bad',
+        `<div class="fc-names">${staffList.map((p) => `<button class="btn ghost" data-fc-pick="${p.id}">${esc(p.name)}</button>`).join('')}</div>
+         <button class="btn ghost" data-fc="close2">Cancel</button>`);
+      s.root.querySelector('[data-fc="close2"]').onclick = () => { closeUi(); resolve(); };
+      s.root.querySelectorAll('[data-fc-pick]').forEach((b) => {
+        b.onclick = async () => {
+          b.disabled = true;
+          const { data, error } = await sb.rpc('att_punch_request', { p_staff: b.dataset.fcPick, p_outlet: outletId });
+          if (error) { s.say(esc(error.message), 'bad'); b.disabled = false; return; }
+          resultScreen(s, `${esc(data.name)} · ${data.kind === 'in' ? 'IN' : 'OUT'}<br><small>Sent to the manager for approval · मैनेजर की मंज़ूरी के लिए भेजा</small>`, 'note');
+          onDone?.();
+          resolve();
+        };
+      });
+    });
+  }
+}
+
+/** Register a face. person: {id,name}. needRegistrar: outlet phone (registrar's face checked first). */
+export async function faceRegister({ sb, person, needRegistrar, onDone }) {
+  try {
+    await withCamera('Register face · ' + person.name, async (s, f, isCancelled) => {
+      let registrar = null;
+      if (needRegistrar) {
+        s.sub('');
+        s.actions('');
+        s.say('First the person registering: look at the camera<br><small>पहले रजिस्टर करने वाला व्यक्ति</small>');
+        await sleep(1500);
+        const r = await liveCapture(s, f, { wantDescs: 2, steps: 1, isCancelled });
+        registrar = avg(r);
+        s.say(`Now ${esc(person.name)}: look at the camera<br><small>अब ${esc(person.name)}</small>`, 'go');
+        s.bar(0);
+        await sleep(2500);
+      }
+      s.sub('By registering, this person agrees that DayClose keeps a faceprint (numbers, not a photo) for attendance.');
+      const descs = await liveCapture(s, f, { wantDescs: 5, steps: 3, isCancelled });
+      s.say('Saving… · सेव हो रहा है');
+      const { error } = await sb.rpc('att_face_enroll', { p_staff: person.id, p_descs: descs.map(round), p_registrar: registrar });
+      if (error) throw error;
+      resultScreen(s, `✓ Face registered · ${esc(person.name)}`, 'ok');
+      onDone?.();
+    });
+  } catch (e) {
+    if (e instanceof Cancelled) return;
+    showError(e);
+  }
+}
+
+function showError(e) {
+  const root = ui();
+  const msg = e?.name === 'NotAllowedError' ? 'Camera permission was refused. Allow the camera for DayClose in the phone settings.' : (e?.message || String(e));
+  if (!root.innerHTML) shell('DayClose');
+  const s = { root };
+  root.querySelector('.fc-cam')?.classList.add('done');
+  root.querySelector('.fc-say').innerHTML = esc(msg);
+  root.querySelector('.fc-say').className = 'fc-say bad';
+  root.querySelector('.fc-actions').innerHTML = '<button class="btn teal" data-fc="close2">OK</button>';
+  root.querySelector('[data-fc="close2"]').onclick = closeUi;
+  const v = root.querySelector('video'); if (v) v.srcObject = null;
+  void s;
+}

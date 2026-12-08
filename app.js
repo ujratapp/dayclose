@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.7.2';
+const APP_VERSION = '1.8.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -283,6 +283,62 @@ VIEWS.pending = async () => `<div class="login">
 </div>`;
 
 // ---------- STAFF CHAT (also used by manager for Wrapstick / QSR) ----------
+
+// ---------- STAFF ATTENDANCE · face punch (Camp + Kondhwa share one staff pool) ----------
+const istHour = () => Number(new Date().toLocaleString('en-GB', { timeZone: CONFIG.TIMEZONE, hour: '2-digit', hour12: false }));
+const hhmm = (t) => new Date(t).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
+let faceMod = null;
+const face = async () => (faceMod ||= await import('./face.js'));
+async function attLoad(date, withFaces = false) {
+  const [a, b, c, f] = await Promise.all([
+    sb.from('outlet_staff').select('*').eq('active', true).order('sort').order('name'),
+    sb.from('staff_attendance').select('*').eq('date', date),
+    sb.from('staff_punches').select('*').eq('date', date).neq('status', 'rejected').order('at'),
+    withFaces ? sb.rpc('att_face_list', { p_outlet: null }) : Promise.resolve({ data: [] }),
+  ]);
+  if (a.error || b.error || c.error) return { staff: [], on: false }; // attendance not set up yet
+  const marks = Object.fromEntries(b.data.map((m) => [m.staff_id, m.status]));
+  const faces = new Set((f.data || []).map((x) => x.staff_id));
+  const people = a.data.map((p) => {
+    const mine = c.data.filter((x) => x.staff_id === p.id);
+    const ok = mine.filter((x) => x.status === 'ok');
+    const lastIn = [...ok].reverse().find((x) => x.kind === 'in');
+    const firstIn = ok.find((x) => x.kind === 'in');
+    const outAfter = lastIn ? [...ok].reverse().find((x) => x.kind === 'out' && x.at > lastIn.at && x.outlet_id === lastIn.outlet_id) : null;
+    return { ...p, mark: marks[p.id] || null, where: lastIn?.outlet_id || null, inAt: firstIn?.at || null, lastInAt: lastIn?.at || null,
+      outAt: outAfter?.at || null, pending: mine.filter((x) => x.status === 'pending'), face: faces.has(p.id) };
+  });
+  return { staff: people, on: people.length > 0, punches: c.data };
+}
+// who is "absent": not punched in anywhere and not marked present/off by hand
+const attAbsentAfterNoon = (date) => date < todayIST() || istHour() >= 12;
+const attNotIn = (att) => att.staff.filter((p) => !p.where && p.mark !== 'P' && p.mark !== 'O');
+function attPersonLine(p) {
+  const bits = [];
+  if (p.where) bits.push(`${outletById(p.where)?.name || ''} · in ${hhmm(p.lastInAt)}${p.outAt ? ' · out ' + hhmm(p.outAt) : ''}`);
+  if (p.mark === 'P' && !p.where) bits.push('Present (marked by hand)');
+  if (p.mark === 'O') bits.push('Off');
+  if (p.mark === 'A') bits.push('Absent (marked)');
+  if (p.pending.length) bits.push(`⏳ ${p.pending.length} punch waiting for OK`);
+  return bits.join(' · ');
+}
+// strip at the top of an outlet's day screen
+function attBlock(att, outletId, date) {
+  if (!att.on) return '';
+  const here = att.staff.filter((p) => p.where === outletId);
+  const notIn = attNotIn(att);
+  const isToday = date === todayIST();
+  const late = isToday && istHour() >= 11 && notIn.length;
+  const hereTxt = here.length ? here.map((p) => `${esc(p.name)} ${p.outAt ? 'out ' + hhmm(p.outAt) : 'in ' + hhmm(p.lastInAt)}`).join(', ') : 'nobody yet';
+  return `<div class="attcard ${late ? 'late' : ''}">
+    <div class="atth"><div><b>👥 Here today:</b> ${hereTxt}
+      ${notIn.length ? `<div class="attnote">${attAbsentAfterNoon(date) ? 'Absent' : 'Not in yet'}: ${esc(notIn.map((p) => p.name).join(', '))}</div>` : ''}</div>
+      ${isToday && !isAdmin() ? `<button class="punchbtn" data-act="facePunch" data-outlet="${outletId}">📷 Punch in / out<small>सेल्फी हाज़िरी</small></button>` : ''}
+      ${isAdmin() ? `<button class="pill-btn" data-act="attOpen" data-date="${date}">Details</button>` : ''}
+    </div>
+  </div>`;
+}
+
 VIEWS.chat = async (r) => {
   const outlet = outletById(r.outletId);
   const [sumQ, entQ, msgQ, walQ] = await Promise.all([
@@ -293,6 +349,7 @@ VIEWS.chat = async (r) => {
   ]);
   for (const x of [sumQ, entQ, msgQ]) if (x.error) throw x.error;
   const billSet = await billEntrySet(r.outletId, r.date);
+  const att = await attLoad(r.date);
   const d = sumQ.data;
   const pending = obGet().filter((e) => e.day_id === r.dayId).map((e) => ({ ...e, _pending: true }));
   const timeline = [
@@ -368,7 +425,8 @@ VIEWS.chat = async (r) => {
       <button class="round go ${S.recording ? 'rec' : ''}" id="micbtn" aria-label="Speak or send" data-act="micOrSend">${S.draft.trim() ? ICON.send : ICON.mic}</button>
     </div>` : '';
 
-  return `<div class="screen">${head}${strip}<div class="chat">${bodyHtml}</div>${bottom}</div>`;
+  S.att = att;
+  return `<div class="screen">${head}${strip}${attBlock(att, r.outletId, r.date)}<div class="chat">${bodyHtml}</div>${bottom}</div>`;
 };
 
 // ---------- ADMIN HOME ----------
@@ -383,6 +441,18 @@ VIEWS.home = async (r) => {
   const { data, error } = await sb.from('day_summary').select('*').eq('date', date);
   if (error) throw error;
   const byOutlet = Object.fromEntries(data.map((d) => [d.outlet_id, d]));
+  const att = await attLoad(date);
+  S.att = att;
+  const attLine = (o) => {
+    if (!att.on || !['CAMP', 'KONDHWA'].includes(String(o.code || '').toUpperCase()) && !att.staff.some((p) => p.where === o.id)) return '';
+    const here = att.staff.filter((p) => p.where === o.id);
+    if (!here.length) return `<div class="attt ${attAbsentAfterNoon(date) ? 'bad' : ''}">👥 nobody punched in here</div>`;
+    return `<div class="attt"><div class="ap">👥 ${here.length} here</div>${here.map((p) => `<div class="ao">${esc(p.name)} · ${p.outAt ? 'out ' + hhmm(p.outAt) : 'in ' + hhmm(p.lastInAt)}</div>`).join('')}</div>`;
+  };
+  const notIn = att.on ? attNotIn(att) : [];
+  const pend = att.on ? att.staff.reduce((a, p) => a + p.pending.length, 0) : 0;
+  const attBanner = !att.on ? '' : `${pend ? `<button class="banner b-short" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">⏳ ${pend} punch(es) waiting for your OK — tap to check</button>` : ''}
+    ${notIn.length ? `<button class="banner ${attAbsentAfterNoon(date) ? 'b-short' : 'b-note'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 ${attAbsentAfterNoon(date) ? 'Absent today' : 'Not punched in yet'}: ${esc(notIn.map((p) => p.name).join(', '))}</button>` : `<button class="banner b-ok" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 All staff punched in ✓</button>`}`;
   const reviews = data.reduce((a, d) => a + Number(d.review_count || 0), 0);
   const tiles = outlets.map((o) => {
     const d = byOutlet[o.id];
@@ -399,6 +469,7 @@ VIEWS.home = async (r) => {
       ${badge(d?.status || 'open')}
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
       ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
+      ${attLine(o)}
       ${hasLiveSales(o) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
     </button>`;
   }).join('');
@@ -416,6 +487,7 @@ VIEWS.home = async (r) => {
     <div class="body">
       ${reviews ? `<div class="banner b-note">${reviews} new item(s) added by staff — check their category in the outlet's match screen.</div>` : ''}
       ${S.billSpace && invoiceMb() >= bundleLimit() ? `<button class="banner b-short" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="openBillsArchive">📦 Invoice photos use ${invoiceMb().toFixed(0)} MB of the free 1 GB — tap to download the bills bundle</button>` : ''}
+      ${attBanner}
       <div class="tiles sqgrid">${tiles}</div>
     </div>
     ${adminNav('home')}
@@ -617,7 +689,7 @@ VIEWS.wallet = async () => {
 // ---------- SETTINGS ----------
 VIEWS.settings = async (r) => {
   const tab = r.tab || 'buttons';
-  const tabs = [['buttons', 'Buttons'], ['categories', 'Categories'], ['parties', 'Parties'], ['people', 'People'], ['options', 'Options']];
+  const tabs = [['buttons', 'Buttons'], ['categories', 'Categories'], ['parties', 'Parties'], ['people', 'People'], ['attendance', 'Attendance'], ['options', 'Options']];
   let content = '';
   if (tab === 'buttons') {
     content = `<button class="btn teal" data-act="editItemCfg">+ Add button</button>
@@ -642,6 +714,22 @@ VIEWS.settings = async (r) => {
     <div class="card"><div class="list">${data.map((p) => `<button class="li" data-act="editPerson" data-id="${p.user_id}">
       <div class="grow"><div class="t">${esc(p.name || p.login_id)}</div><div class="s">Login: ${esc(p.login_id)} · ${esc(p.role)}${p.outlet_id ? ' · ' + esc(outletById(p.outlet_id)?.name || '') : ''}</div></div>
       ${p.role === 'pending' ? '<span class="badge st-submitted">approve</span>' : ''}</button>`).join('')}</div></div>`;
+  } else if (tab === 'attendance') {
+    const [{ data, error }, fl] = await Promise.all([
+      sb.from('outlet_staff').select('*').order('active', { ascending: false }).order('name'),
+      sb.rpc('att_face_list', { p_outlet: null }),
+    ]);
+    if (error) throw error;
+    S.outletStaff = data;
+    const faces = new Set((fl.data || []).map((x) => x.staff_id));
+    content = `<div class="small muted" style="margin-bottom:8px">Camp and Kondhwa share one staff list. Register each face once (at any outlet); when they punch with a selfie, DayClose shows who is where. ⭐ = can register faces on the outlet phone.</div>
+    <button class="btn teal" data-act="editAttStaff">+ Add staff</button>
+    <div class="card"><div class="list">${data.map((p) => `<div class="li">
+      <button class="grow" style="background:none;border:0;text-align:left;padding:0" data-act="editAttStaff" data-id="${p.id}">
+        <div class="t">${p.can_register ? '⭐ ' : ''}${esc(p.name)}${p.active ? '' : ' <span class="badge st-open">not working</span>'}</div>
+        <div class="s">${faces.has(p.id) ? '✓ face registered' : '✗ no face yet'} · usually ${esc(outletById(p.outlet_id)?.name || '')}</div></button>
+      ${p.active ? `<button class="btn ghost sm" data-act="faceRegister" data-id="${p.id}">${faces.has(p.id) ? 'Re-register' : 'Register face'}</button>` : ''}
+    </div>`).join('') || '<div class="muted small">No staff yet</div>'}</div></div>`;
   } else {
     const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
     content = `<div class="card">
@@ -1109,10 +1197,104 @@ ACT.confirmClose = async (el) => {
   if (error) { el.disabled = false; return fail(error); }
   closeSheet(); toast('Sent to manager ✓ · मैनेजर को भेज दिया'); render();
 };
+
+ACT.facePunch = async (el) => {
+  const outletId = el.dataset.outlet;
+  const list = (S.att?.staff || []).map((p) => ({ id: p.id, name: p.name }));
+  (await face()).facePunch({ sb, outletId, staffList: list, onDone: () => refresh() });
+};
+ACT.faceRegister = async (el) => {
+  const p = (S.outletStaff || S.att?.staff || []).find((x) => x.id === el.dataset.id);
+  if (!p) return;
+  closeSheet();
+  (await face()).faceRegister({ sb, person: { id: p.id, name: p.name }, needRegistrar: !isAdmin(), onDone: () => refresh() });
+};
+ACT.staffFaceList = async () => {
+  const att = await attLoad(todayIST(), true);
+  S.att = att;
+  openSheet({ type: 'faceList' });
+};
+ACT.attOpen = async (el) => {
+  const date = el.dataset.date || todayIST();
+  S.att = await attLoad(date, true);
+  openSheet({ type: 'attDetail', date });
+};
+ACT.attMark = async (el) => {
+  const p = S.att.staff.find((x) => x.id === el.dataset.id);
+  const cur = p?.mark === el.dataset.s;
+  const { error } = await sb.rpc('att_mark', { p_staff: el.dataset.id, p_date: S.sheet.date, p_status: cur ? '' : el.dataset.s });
+  if (error) return toast(error.message);
+  S.att = await attLoad(S.sheet.date, true); renderSheet(); refresh();
+};
+ACT.attDecide = async (el) => {
+  const { error } = await sb.rpc('att_punch_decide', { p_id: el.dataset.id, p_ok: el.dataset.ok === '1' });
+  if (error) return toast(error.message);
+  S.att = await attLoad(S.sheet.date, true); renderSheet(); refresh();
+};
+ACT.attManual = (el) => {
+  const p = S.att.staff.find((x) => x.id === el.dataset.id);
+  const date = S.sheet.date;
+  openSheet({
+    type: 'form', title: 'Add punch by hand · ' + p.name,
+    fields: [
+      { key: 'outlet', label: 'Where', type: 'select', options: S.outlets.filter((o) => o.kind === 'outlet').map((o) => [o.id, o.name]), value: p.where || p.outlet_id },
+      { key: 'kind', label: 'In or out', type: 'select', options: [['in', 'IN (came)'], ['out', 'OUT (left)']], value: p.where && !p.outAt ? 'out' : 'in' },
+      { key: 'time', label: 'Time (24h, e.g. 10:30 or 22:30)', value: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: CONFIG.TIMEZONE }) },
+    ],
+    onSave: async (v) => {
+      if (!/^\d{1,2}:\d{2}$/.test(v.time)) throw new Error('Time like 10:30');
+      const { error } = await sb.rpc('att_punch_manual', { p_staff: p.id, p_outlet: v.outlet, p_date: date, p_kind: v.kind, p_time: v.time });
+      if (error) throw error;
+    },
+  });
+};
+ACT.editAttStaff = (el) => {
+  const p = (S.outletStaff || []).find((x) => x.id === el.dataset.id) || { outlet_id: S.outlets.find((o) => String(o.code).toUpperCase() === 'CAMP')?.id, active: true, sort: 0, can_register: false };
+  openSheet({
+    type: 'form', title: p.id ? 'Edit staff' : 'Add staff',
+    fields: [
+      { key: 'name', label: 'Name', value: p.name, autofocus: !p.id },
+      { key: 'outlet_id', label: 'Usually works at', type: 'select', options: staffOutletOpts(), value: p.outlet_id },
+      { key: 'can_register', label: '⭐ Can register faces on the outlet phone', type: 'check', value: p.can_register },
+      { key: 'active', label: 'Working', type: 'check', value: p.active },
+    ],
+    hint: p.id ? 'Someone who left: untick "Working". Their past punches stay.' : 'After saving, tap "Register face" next to the name.',
+    onSave: async (v) => {
+      if (!v.name) throw new Error('Name needed');
+      const row = { name: v.name, outlet_id: v.outlet_id, can_register: v.can_register, active: v.active };
+      const { error } = p.id ? await sb.from('outlet_staff').update(row).eq('id', p.id) : await sb.from('outlet_staff').insert(row);
+      if (error) throw error;
+    },
+    onDelete: p.id ? async () => {
+      if (!confirm('Delete ' + p.name + '\'s registered face? They will need to register again.')) return;
+      const { error } = await sb.rpc('att_face_forget', { p_staff: p.id }); if (error) throw error;
+    } : null,
+    deleteLabel: 'Forget face',
+  });
+};
 ACT.staffMenu = () => openSheet({ type: 'staffMenu' });
+SHEETS.attDetail = (s) => {
+  const att = S.att;
+  const rows = att.staff.map((p) => `<div class="attrow"><div class="an"><div>${esc(p.name)}${p.face ? '' : ' <span class="badge st-open">no face</span>'}</div>
+      <div class="s" style="font-weight:400;font-size:12px;color:var(--muted);white-space:normal">${esc(attPersonLine(p) || (attAbsentAfterNoon(s.date) ? 'Absent — no punch' : 'Not in yet'))}</div>
+      ${p.pending.map((x) => `<div class="pend">⏳ ${x.kind.toUpperCase()} ${hhmm(x.at)} at ${esc(outletById(x.outlet_id)?.name || '')} — face not recognised
+        <button class="btn sm" data-act="attDecide" data-id="${x.id}" data-ok="1">OK</button><button class="btn ghost sm" data-act="attDecide" data-id="${x.id}" data-ok="0">Reject</button></div>`).join('')}</div>
+    <div class="ab">${['P', 'A', 'O'].map((k) => `<button class="${p.mark === k ? 'on ' + k : ''}" data-act="attMark" data-id="${p.id}" data-s="${k}">${k === 'P' ? 'Present' : k === 'A' ? 'Absent' : 'Off'}</button>`).join('')}
+      <button data-act="attManual" data-id="${p.id}" title="Add punch by hand">＋</button></div></div>`).join('');
+  return `<div class="sheet-head"><div class="t">Staff · ${esc(fmtDate(s.date))}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+    <div class="small muted" style="margin-bottom:6px">Punches come from the selfie. Present / Absent / Off and ＋ are only for when a phone or face check fails.</div>
+    <div class="attcard" style="max-height:none;border:0;padding:0">${rows}</div>`;
+};
+SHEETS.faceList = () => {
+  const reg = S.profile && S.att.staff;
+  return `<div class="sheet-head"><div class="t">Register a face · चेहरा रजिस्टर</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+    <div class="small muted" style="margin-bottom:8px">Only ⭐ staff can register faces. First the ⭐ person's face is checked, then the new person's. The owner gets an alert.</div>
+    <div class="list">${reg.map((p) => `<button class="li" data-act="faceRegister" data-id="${p.id}"><div class="grow"><div class="t">${p.can_register ? '⭐ ' : ''}${esc(p.name)}</div><div class="s">${p.face ? '✓ registered — tap to register again' : '✗ not registered'}</div></div></button>`).join('')}</div>`;
+};
 SHEETS.staffMenu = () => `<div class="sheet-head"><div class="t">${esc(S.profile.name || 'Menu')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
   <button class="btn teal" data-act="staffCount">Stock count · स्टॉक गिनती</button>
   <button class="btn ghost" data-act="staffScan">📷 Scan supplier bill · बिल स्कैन</button>
+  ${S.att?.on ? '<button class="btn ghost" data-act="staffFaceList">🙂 Register a face · चेहरा रजिस्टर</button>' : ''}
   <button class="btn ghost" data-act="enableAlerts">Turn on alerts · अलर्ट चालू करें</button>
   <button class="btn danger" data-act="signOut">Logout · लॉगआउट (change phone / outlet)</button>
   <div class="small muted center">DayClose v${APP_VERSION} · ${esc(S.profile.login_id)}</div>`;

@@ -240,7 +240,7 @@ export async function facePunch({ sb, outletId, staffList, onDone }) {
       while (true) {
         let descs;
         try {
-          descs = await liveCapture(s, f, { wantDescs: 3, steps: 1, isCancelled });
+          descs = await liveCapture(s, f, { wantDescs: 3, steps: 0, isCancelled }); // punch: just recognise the face
         } catch (e) {
           if (e instanceof Cancelled) throw e;
           fails++;

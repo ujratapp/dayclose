@@ -722,7 +722,9 @@ VIEWS.settings = async (r) => {
     if (error) throw error;
     S.outletStaff = data;
     const faces = new Set((fl.data || []).map((x) => x.staff_id));
-    content = `<div class="small muted" style="margin-bottom:8px">Camp and Kondhwa share one staff list. Register each face once (at any outlet); when they punch with a selfie, DayClose shows who is where. ⭐ = can register faces on the outlet phone.</div>
+    content = `<div class="card"><label class="li" style="cursor:pointer"><div class="grow"><div class="t">Outlet phones can register faces</div><div class="s">ON: the Camp / Kondhwa logins can register anyone (menu ☰ → Register a face); you get an alert for each. Switch OFF when everyone is registered — then only ⭐ staff can.</div></div>
+      <input type="checkbox" data-change="setFaceOpen" ${S.settings.face_open ? 'checked' : ''} style="width:24px;height:24px"></label></div>
+    <div class="small muted" style="margin-bottom:8px">Camp and Kondhwa share one staff list. Register each face once (at any outlet); when they punch with a selfie, DayClose shows who is where. ⭐ = can register faces on the outlet phone.</div>
     <button class="btn teal" data-act="editAttStaff">+ Add staff</button>
     <div class="card"><div class="list">${data.map((p) => `<div class="li">
       <button class="grow" style="background:none;border:0;text-align:left;padding:0" data-act="editAttStaff" data-id="${p.id}">
@@ -1207,7 +1209,7 @@ ACT.faceRegister = async (el) => {
   const p = (S.outletStaff || S.att?.staff || []).find((x) => x.id === el.dataset.id);
   if (!p) return;
   closeSheet();
-  (await face()).faceRegister({ sb, person: { id: p.id, name: p.name }, needRegistrar: !isAdmin(), onDone: () => refresh() });
+  (await face()).faceRegister({ sb, person: { id: p.id, name: p.name }, needRegistrar: !isAdmin() && !S.settings.face_open, onDone: () => refresh() });
 };
 ACT.staffFaceList = async () => {
   const att = await attLoad(todayIST(), true);
@@ -1288,7 +1290,7 @@ SHEETS.attDetail = (s) => {
 SHEETS.faceList = () => {
   const reg = S.profile && S.att.staff;
   return `<div class="sheet-head"><div class="t">Register a face · चेहरा रजिस्टर</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
-    <div class="small muted" style="margin-bottom:8px">Only ⭐ staff can register faces. First the ⭐ person's face is checked, then the new person's. The owner gets an alert.</div>
+    <div class="small muted" style="margin-bottom:8px">${S.settings.face_open ? 'Tap a name, then that person looks at the camera and follows the moves. The owner gets an alert.' : 'Only ⭐ staff can register faces. First the ⭐ person\'s face is checked, then the new person\'s. The owner gets an alert.'}</div>
     <div class="list">${reg.map((p) => `<button class="li" data-act="faceRegister" data-id="${p.id}"><div class="grow"><div class="t">${p.can_register ? '⭐ ' : ''}${esc(p.name)}</div><div class="s">${p.face ? '✓ registered — tap to register again' : '✗ not registered'}</div></div></button>`).join('')}</div>`;
 };
 SHEETS.staffMenu = () => `<div class="sheet-head"><div class="t">${esc(S.profile.name || 'Menu')}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
@@ -1659,6 +1661,12 @@ CHG.setCat = async (el) => {
   const { error } = await sb.from('entries').update({ category_id: el.value, needs_review: false }).eq('id', el.dataset.id);
   if (error) return fail(error);
   toast('Category saved ✓');
+};
+CHG.setFaceOpen = async (el) => {
+  const { error } = await sb.from('settings').update({ face_open: el.checked }).eq('id', 1);
+  if (error) return fail(error);
+  S.settings.face_open = el.checked;
+  toast(el.checked ? 'Outlet phones can register faces' : 'Only ⭐ staff can register faces now');
 };
 CHG.setComp = async (el) => {
   const { error } = await sb.from('settings').update({ comp_in_petpooja: el.checked }).eq('id', 1);

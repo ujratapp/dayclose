@@ -63,13 +63,54 @@ function closeUi() {
 
 class Cancelled extends Error {}
 
-async function startCamera(video) {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('This phone browser cannot open the camera');
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+async function openStream(video, facing) {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   video.srcObject = stream;
-  await new Promise((r) => { if (video.readyState >= 2) r(); else video.onloadeddata = r; });
+  const stop = () => stream.getTracks().forEach((t) => t.stop());
+  // wait for the first picture (max 8 s), then make sure it is not a black picture
+  const ready = await Promise.race([
+    new Promise((r) => { if (video.readyState >= 2) r(true); else video.onloadeddata = () => r(true); }),
+    sleep(8000).then(() => false),
+  ]);
   await video.play().catch(() => {});
-  return () => stream.getTracks().forEach((t) => t.stop());
+  if (!ready || !video.videoWidth) return { stop, black: true };
+  return { stop, black: await isBlack(video) };
+}
+
+// true when the camera only gives a black picture (camera switched off in the phone, or busy)
+async function isBlack(video) {
+  const c = document.createElement('canvas'); c.width = 32; c.height = 24;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  let best = 0;
+  for (let i = 0; i < 6; i++) {
+    try {
+      g.drawImage(video, 0, 0, 32, 24);
+      const d = g.getImageData(0, 0, 32, 24).data;
+      let sum = 0;
+      for (let k = 0; k < d.length; k += 4) sum += d[k] + d[k + 1] + d[k + 2];
+      best = Math.max(best, sum / (d.length / 4) / 3);
+    } catch { return false; }
+    if (best > 10) return false;
+    await sleep(400);
+  }
+  return true;
+}
+
+async function startCamera(video, say) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('This phone browser cannot open the camera');
+  // front camera; if it is black, try it once more (it may have been busy), then the back camera
+  for (const [facing, wait] of [['user', 0], ['user', 900], ['environment', 300]]) {
+    if (wait) { video.srcObject = null; await sleep(wait); }
+    if (facing === 'environment') say?.('Front camera shows nothing — trying the back camera… · पीछे का कैमरा');
+    const r = await openStream(video, facing);
+    if (!r.black) return r.stop;
+    r.stop();
+  }
+  video.srcObject = null;
+  throw new Error('The camera shows only a black picture. ' +
+    '1) Pull down the phone\'s top panel and turn ON "Camera access". ' +
+    '2) Close the Camera app / WhatsApp / any scanner app. ' +
+    '3) Close DayClose and open it again. · कैमरा काला दिख रहा है: फ़ोन में "Camera access" चालू करें, दूसरे ऐप बंद करें, फिर DayClose दोबारा खोलें।');
 }
 
 // ---- face measurements from the 68 landmark points
@@ -212,7 +253,7 @@ async function withCamera(title, body) {
     s.say('Opening camera… · कैमरा खुल रहा है');
     const f = await loadApi((t) => s.say(t));
     if (cancelled) throw new Cancelled();
-    stop = await startCamera(s.video);
+    stop = await startCamera(s.video, (m) => s.say(m));
     return await body(s, f, () => cancelled);
   } finally {
     stop?.();

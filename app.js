@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.9.2';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -1974,7 +1974,7 @@ function outletForUjrat(name) {
   if (/1\s*no|wrapstick/.test(n)) return os.find(isOneNo) || null;
   return os.find((o) => o.name.toLowerCase() === n) || null;
 }
-const PL_STEPS = ['Month', 'CashBook', 'Stock sent', 'Stock counts', 'Store bills', 'Your payments', 'GST & other costs', 'Generate'];
+const PL_STEPS = ['Month', 'CashBook', 'Stock sent', 'Stock counts', 'Store bills', 'Your payments', 'Other costs', 'Store (Rajasthan)', 'Family & checks', 'Generate'];
 ACT.openPL = () => {
   const today = todayIST();
   const m = Number(today.slice(8, 10)) <= 15 ? monthOf(addDays(monthOf(today), -1)) : monthOf(today);
@@ -1982,7 +1982,7 @@ ACT.openPL = () => {
   go('pl');
 };
 ACT.plStep = async (el) => { if (!S.pl) return; await plSaveInputs(); S.pl.step = Math.max(0, Math.min(PL_STEPS.length - 1, Number(el.dataset.n))); render(); };
-CHG.plMonth = (el) => { S.pl.month = el.value + '-01'; S.pl.inputs = null; render(); };
+CHG.plMonth = (el) => { S.pl.month = el.value + '-01'; S.pl.inputs = null; S.pl.extra = null; render(); };
 async function plInputs() {
   const P = S.pl;
   if (!P.inputs) {
@@ -2001,7 +2001,37 @@ async function plPut(outletId, key, label, amount) {
   if (i >= 0) S.pl.inputs[i] = row; else S.pl.inputs.push(row);
 }
 // fields on the current step: <input data-pl="outletId|key|label">
+async function plExtra(force = false) {
+  const P = S.pl;
+  if (!P.extra || force) {
+    const { data } = await sb.from('admin_settings').select('value').eq('key', 'pl_extra:' + P.month).maybeSingle();
+    try { P.extra = JSON.parse(data?.value || '{}'); } catch { P.extra = {}; }
+  }
+  return P.extra;
+}
+function plStoreSalary(rows) {
+  const by = {};
+  for (const r of rows) (by[r.staff_name] = by[r.staff_name] || []).push(r);
+  let total = 0, count = 0; const detail = [];
+  for (const [name, rs] of Object.entries(by)) {
+    const pay = rs[0].paid != null ? Number(rs[0].paid) : Number(rs[0].monthly_salary || 0);
+    const md = rs.reduce((a, r) => a + Number(r.days || 0), 0);
+    for (const r of rs) {
+      if (!/store|workshop/i.test(r.outlet)) continue;
+      const share = md > 0 ? pay * Number(r.days || 0) / md : pay / rs.length;
+      total += share; count++; detail.push({ name, days: Number(r.days || 0), amount: share, paid: rs[0].paid != null });
+    }
+  }
+  return { total, count, detail };
+}
 async function plSaveInputs() {
+  const xs = [...document.querySelectorAll('[data-plx]')];
+  if (xs.length) {
+    const X = await plExtra();
+    for (const el of xs) X[el.dataset.plx] = el.tagName === 'SELECT' ? el.value : (el.value === '' ? undefined : num(el.value));
+    const { error } = await sb.from('admin_settings').upsert({ key: 'pl_extra:' + S.pl.month, value: JSON.stringify(X) });
+    if (error) fail(error);
+  }
   const els = [...document.querySelectorAll('[data-pl]')];
   for (const el of els) {
     const [o, key, label] = el.dataset.pl.split('|');
@@ -2103,22 +2133,71 @@ VIEWS.pl = async () => {
       ${os.find(isCamp) ? `<label class="f">Camp's share of Kondhwa's purchases (₹)</label>${money(os.find(isCamp).id, 'shift_in', 'Camp share of Kondhwa purchases')}` : ''}
       </div>${nav('Next →', true)}`;
   } else if (P.step === 6) {
-    const q = os.find(isQsr), kon = os.find(isKon);
-    let konOnline = 0;
-    if (kon) { const { data } = await sb.from('day_summary').select('online').eq('outlet_id', kon.id).gte('date', m).lte('date', to); konOnline = (data || []).reduce((a, d) => a + Number(d.online || 0), 0); }
     const others = (o) => (P.inputs || []).filter((x) => x.outlet_id === o.id && (x.key.startsWith('other:') || x.key.startsWith('equip:')));
-    body = `${q ? `<div class="card"><h3>5% GST payable at QSR</h3>
-      ${money(q.id, 'gst_payable', 'GST payable (5%)', String(Math.round(konOnline * 0.05)))}
-      <div class="small muted">Leave empty to use 5% of Kondhwa's online receipts this month: ${inr(konOnline)} × 5% = ${inr(Math.round(konOnline * 0.05))}.</div></div>` : ''}
-      <div class="card"><h3>Other costs paid outside DayClose</h3>
+    body = `<div class="card"><h3>Other costs paid outside DayClose</h3>
       <div class="small muted" style="margin-bottom:6px">Rent, electricity bill, gas, Petpooja subscription, internet, transport — only if NOT already entered in DayClose. Equipment is shown separately, not as food cost.</div>
       ${os.map((o) => `<div style="margin:8px 0"><b>${esc(o.name)}</b>
         ${others(o).map((x) => `<div class="row"><span class="l">${esc(x.label)}${x.key.startsWith('equip:') ? ' (equipment)' : ''}</span><span>${inr(x.amount)} <button class="btn ghost sm" style="width:auto;padding:0 8px" data-act="plOtherDel" data-o="${o.id}" data-k="${esc(x.key)}">✕</button></span></div>`).join('')}
         <button class="btn ghost sm" style="width:auto" data-act="plOtherAdd" data-o="${o.id}">+ Add cost</button></div>`).join('')}
       </div>${nav('Next →', true)}`;
+  } else if (P.step === 7) {
+    const X = await plExtra();
+    let st = null, err = '';
+    try {
+      const key = await restokkKey();
+      const own = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
+      if (key) st = await restokkCall('dayclose_store_month', { p_key: key, p_from: m, p_to: to, p_own: own });
+    } catch (e2) { err = e2.message || String(e2); }
+    P.store = st;
+    const { data: ss } = await sb.from('ujrat_salaries').select('*').eq('month', m);
+    const storeSal = plStoreSalary(ss || []);
+    const fx = (k, label, ph = '0') => `<label class="f" style="margin-top:8px">${label}</label><input class="in money" type="number" inputmode="decimal" step="any" data-plx="${k}" value="${X[k] ?? ''}" placeholder="${ph}" style="height:46px">`;
+    body = `<div class="card"><h3>Store — Khatri Trading + Classic Food + Workshop</h3>
+      ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
+      <div class="small" style="margin-bottom:6px"><b>Sales from Tally (real companies), automatic:</b></div>
+      <div class="tablewrap"><table><thead><tr><th>Firm</th><th>To own outlets</th><th>To franchisees</th><th>Bills up to</th></tr></thead><tbody>
+      ${(st?.firms || []).map((f) => `<tr><td>${esc(f.firm)}</td><td>${inr(f.sales_own)}</td><td>${inr(f.sales_franchise)}</td><td>${f.last_bill ? esc(fmtDate(f.last_bill)) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No data</td></tr>'}
+      </tbody></table></div>
+      <div class="small muted">Store staff salaries from UJRAT (Store & Workshop): <b>${inr(Math.round(storeSal.total))}</b> (${storeSal.count} staff).</div>
+      <div class="small" style="margin-top:12px"><b>From the Tally books / your CA, for the whole Store:</b></div>
+      ${fx('store_open', 'Opening stock of the Store (₹)')}
+      ${fx('store_purchase', 'Purchases of the Store this month — goods bought for resale + raw material (₹)')}
+      ${fx('store_close', 'Closing stock of the Store (₹)')}
+      ${fx('store_other_income', 'Other income of the Store (₹)')}
+      <div class="small" style="margin-top:12px"><b>Store running costs (only if not already in purchases):</b></div>
+      ${fx('store_freight', 'Freight / transport / bus charges (₹)')}
+      ${fx('store_rent', 'Rent (₹)')}
+      ${fx('store_power', 'Electricity / gas / water (₹)')}
+      ${fx('store_wages_extra', 'Wages paid outside UJRAT (₹)')}
+      ${fx('store_other_exp', 'Other Store expenses (₹)')}
+      ${fx('store_equip', 'Equipment bought for the Store (not a running cost) (₹)')}
+      <div class="small muted" style="margin-top:8px">Workshop: ${st?.workshop?.in_use ? `materials bought ${inr(st.workshop.materials_bought)}, products sent ${inr(st.workshop.products_sent)} (from Restockk)` : 'not recorded in Restockk yet — its raw material and labour are inside the Store figures above.'}</div>
+      </div>${nav('Next →', true)}`;
+  } else if (P.step === 8) {
+    const X = await plExtra();
+    const fx = (k, label) => `<label class="f" style="margin-top:8px">${label}</label><input class="in money" type="number" inputmode="decimal" step="any" data-plx="${k}" value="${X[k] ?? ''}" placeholder="0" style="height:46px">`;
+    const yn = (k, q) => `<div class="li" style="flex-wrap:wrap;gap:6px"><div class="grow t" style="min-width:220px">${q}</div>
+      <select class="in" data-plx="${k}" style="width:auto;height:42px"><option value="">—</option><option value="yes" ${X[k] === 'yes' ? 'selected' : ''}>Yes</option><option value="no" ${X[k] === 'no' ? 'selected' : ''}>No</option><option value="partly" ${X[k] === 'partly' ? 'selected' : ''}>Partly</option></select></div>`;
+    body = `<div class="card"><h3>Family money (not a business cost)</h3>
+      ${fx('drawings', 'Money taken out by the family this month (₹)')}
+      <div class="small muted">Shown separately: it does not reduce any outlet's profit.</div></div>
+      <div class="card"><h3>Cash & bank at month end</h3>
+      ${fx('bank_store', 'Store bank accounts — Khatri + Classic (₹)')}
+      ${fx('bank_raj', 'QSR + 1 No. bank accounts (₹)')}
+      ${fx('bank_pune', 'Camp + Kondhwa bank accounts (₹)')}
+      ${fx('cash_other', 'Cash kept outside DayClose (₹)')}
+      <div class="small muted">Outlets' cash in hand and wallets are taken from DayClose automatically.</div></div>
+      <div class="card"><h3>Month-end checks</h3><div class="list">
+      ${yn('chk_parchi', 'Vegetable seller gave separate parchis (staff food / each outlet)?')}
+      ${yn('chk_tagged', 'Every payment from your own wallet tagged to an outlet or the Store in CashBook?')}
+      ${yn('chk_stock', 'Stock counted on the last night at all places (incl. the Store)?')}
+      ${yn('chk_staff', 'Every staff member listed in UJRAT at the place they actually work?')}
+      ${yn('chk_drawings', 'Family withdrawals kept out of outlet expenses?')}
+      ${yn('chk_ca', 'CA cleared the Store ↔ QSR / 1 No. balances with a journal entry (every quarter)?')}
+      </div><div class="small muted" style="margin-top:6px">Any "No" is printed on the report, so you know which figures are less exact.</div></div>${nav('Next →')}`;
   } else {
     body = `<div class="card"><h3>Generate the P&L statements</h3>
-      <div class="small" style="margin-bottom:8px">Makes one statement for each outlet for ${esc(monthName(m))}, plus all outlets together. Store & Workshop and Khatri Trading are separate businesses and are not included.</div>
+      <div class="small" style="margin-bottom:8px">Makes one statement for each outlet and one for the Store for ${esc(monthName(m))}, plus the family total (Store + all outlets) and cash at month end.</div>
       <button class="btn teal" data-act="plGenerate">📊 Generate P&L for ${esc(monthName(m))}</button></div>${nav ? `<div class="btnrow"><button class="btn ghost" data-act="plBack">← Back</button></div>` : ''}`;
   }
   return `<div class="screen wide">
@@ -2211,13 +2290,6 @@ async function plCompute(m) {
     const shop = inp(o.id, 'veg_shop');
     if (shop) r.owner.push({ label: 'Vegetables — raw material (paid outside DayClose)', amount: shop });
   }
-  // GST payable at QSR (default 5% of Kondhwa's online receipts)
-  if (q) {
-    const g = anyInp('gst_payable') && iq.data.find((x) => x.outlet_id === q.id && x.key === 'gst_payable');
-    const konOnline = kon ? dq.data.filter((d) => d.outlet_id === kon.id).reduce((a, d) => a + Number(d.online || 0), 0) : 0;
-    res[q.id].gst = g && Number(g.amount) ? Number(g.amount) : Math.round(konOnline * 0.05);
-    res[q.id].gstNote = g && Number(g.amount) ? 'as entered' : `5% of Kondhwa online ${inr(konOnline)}`;
-  }
   // Camp's share of Kondhwa purchases
   if (camp && kon) { const s = inp(camp.id, 'shift_in'); if (s) { res[camp.id].shift += s; res[kon.id].shift -= s; } }
   // pooling: Camp + Kondhwa purchases up to day N shared by sales
@@ -2245,16 +2317,43 @@ async function plCompute(m) {
     r.gross = r.income - r.cogs;
     r.expTotal = Object.values(r.expByCat).reduce((a, x) => a + x, 0);
     r.othersTotal = r.others.reduce((a, x) => a + x.amount, 0);
-    r.net = r.gross - r.expTotal - r.vegStaff - r.salary - r.gst - r.othersTotal - r.short + r.excess;
+    r.net = r.gross - r.expTotal - r.vegStaff - r.salary - r.othersTotal - r.short + r.excess;
     r.equipTotal = r.equip.reduce((a, x) => a + x.amount, 0);
   }
-  return { m, to, res, invNote, generated: new Date().toISOString() };
+  // ---- Store (Rajasthan): Khatri + Classic + Workshop
+  const xq = await sb.from('admin_settings').select('value').eq('key', 'pl_extra:' + m).maybeSingle();
+  let X = {}; try { X = JSON.parse(xq.data?.value || '{}'); } catch {}
+  let st = null, stNote = '';
+  try { const key = await restokkKey(); if (key) st = await restokkCall('dayclose_store_month', { p_key: key, p_from: m, p_to: to, p_own: parties }); } catch (e) { stNote = 'Store sales could not be read: ' + (e.message || e); }
+  const sal = plStoreSalary(sq.data);
+  const n0 = (k) => Number(X[k] || 0);
+  const store = {
+    firms: st?.firms || [], salesOwn: (st?.firms || []).reduce((a, f) => a + Number(f.sales_own || 0), 0),
+    salesFr: (st?.firms || []).reduce((a, f) => a + Number(f.sales_franchise || 0), 0), otherIncome: n0('store_other_income'),
+    open: n0('store_open'), purchase: n0('store_purchase'), close: n0('store_close'),
+    salary: sal.total, salDetail: sal.detail, freight: n0('store_freight'), rent: n0('store_rent'), power: n0('store_power'),
+    wagesExtra: n0('store_wages_extra'), otherExp: n0('store_other_exp'), equip: n0('store_equip'), note: stNote,
+    filled: X.store_purchase != null || X.store_open != null || X.store_close != null,
+  };
+  store.income = store.salesOwn + store.salesFr + store.otherIncome;
+  store.cogs = store.open + store.purchase - store.close;
+  store.gross = store.income - store.cogs;
+  store.expTotal = store.salary + store.freight + store.rent + store.power + store.wagesExtra + store.otherExp;
+  store.net = store.gross - store.expTotal;
+  // ---- family: cash at month end + checks
+  const outletCash = os.reduce((a, o) => { const last = dq.data.filter((d) => d.outlet_id === o.id).sort((x, y) => y.date.localeCompare(x.date))[0]; return a + Number(last?.closing_cash || 0); }, 0);
+  let wallets = 0;
+  for (const o of os) { const w = await sb.rpc('wallet_balance', { p_outlet: o.id, p_date: to }); if (!w.error) wallets += Number(w.data || 0); }
+  const family = { drawings: n0('drawings'), bankStore: n0('bank_store'), bankRaj: n0('bank_raj'), bankPune: n0('bank_pune'), cashOther: n0('cash_other'), outletCash, wallets,
+    checks: ['chk_parchi', 'chk_tagged', 'chk_stock', 'chk_staff', 'chk_drawings', 'chk_ca'].map((k) => [k, X[k] || ''] ) };
+  return { m, to, res, store, family, invNote, generated: new Date().toISOString() };
 }
 ACT.plGenerate = async (el) => {
   el.disabled = true; toast('Working out the P&L…', 8000);
   try {
     const R = await plCompute(S.pl.month);
     await sb.from('pl_reports').upsert(Object.values(R.res).map((r) => ({ month: R.m, outlet_id: r.o.id, data: { ...r, o: { id: r.o.id, name: r.o.name } }, generated_at: R.generated })), { onConflict: 'month,outlet_id' });
+    await sb.from('admin_settings').upsert({ key: 'pl_report_extra:' + R.m, value: JSON.stringify({ store: R.store, family: R.family }) });
     S.plReport = R;
     go('plReport');
   } catch (e) { fail(e); } finally { el.disabled = false; }
@@ -2297,11 +2396,10 @@ VIEWS.plReport = async () => {
         ${sub(`Staff salaries (${r.salDetail.length})`, r.salary)}
         ${r.vegStaff ? sub('Staff food — vegetables', r.vegStaff) : ''}
         ${Object.entries(r.expByCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => sub(esc(k), v)).join('')}
-        ${r.gst ? sub(`GST payable 5% <span class="small">(${esc(r.gstNote || '')})</span>`, r.gst) : ''}
         ${r.others.map((x) => sub(esc(x.label), x.amount)).join('')}
         ${r.short ? sub('Cash short', r.short) : ''}
         ${r.excess ? sub('Less: cash excess', -r.excess) : ''}
-        ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.gst + r.othersTotal + r.short - r.excess, 'b')}
+        ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.othersTotal + r.short - r.excess, 'b')}
         <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
       </table>
       <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>
@@ -2311,6 +2409,52 @@ VIEWS.plReport = async () => {
   const all = Object.values(R.res);
   const T = (k) => all.reduce((a, r) => a + (r[k] || 0), 0);
   const totalNet = T('net');
+  const Sx = R.store, F = R.family;
+  const CHK = { chk_parchi: 'Separate vegetable parchis', chk_tagged: 'Own-wallet payments tagged', chk_stock: 'Stock counted at all places', chk_staff: 'UJRAT staff at the right place', chk_drawings: 'Family withdrawals kept out', chk_ca: 'CA cleared Store ↔ outlet balances' };
+  const storeStmt = !Sx ? '' : `<div class="card pl-stmt" style="page-break-after:always">
+      <div style="text-align:center;margin-bottom:6px"><div style="font-size:18px;font-weight:700">Store — Khatri Trading + Classic Food + Workshop</div>
+        <div class="small">Profit & Loss Statement for ${esc(monthName(R.m))}</div></div>
+      ${!Sx.filled ? '<div class="banner b-note small">Store opening stock / purchases / closing stock not entered (step 8) — the Store result is not complete.</div>' : ''}
+      ${Sx.note ? `<div class="banner b-short small">${esc(Sx.note)}</div>` : ''}
+      <table class="pl-table" style="width:100%;border-collapse:collapse">
+        <tr><th style="text-align:left">Particulars</th><th style="text-align:right">₹</th></tr>
+        <tr><td colspan="2"><b>Income</b></td></tr>
+        ${Sx.firms.map((f) => sub(`${esc(f.firm)} — sales to franchisees`, Number(f.sales_franchise))).join('')}
+        ${Sx.firms.map((f) => sub(`${esc(f.firm)} — sales to own outlets`, Number(f.sales_own))).join('')}
+        ${Sx.otherIncome ? sub('Other income', Sx.otherIncome) : ''}
+        ${L('<b>Total income</b>', Sx.income, 'b')}
+        <tr><td colspan="2" style="padding-top:8px"><b>Cost of goods sold</b></td></tr>
+        ${sub('Opening stock', Sx.open)}${sub('Purchases', Sx.purchase)}${sub('Less: closing stock', -Sx.close)}
+        ${L('<b>Cost of goods sold</b>', Sx.cogs, 'b')}
+        ${L(`<b>Gross ${Sx.gross < 0 ? 'loss' : 'profit'}</b>`, Sx.gross, 'b')}
+        <tr><td colspan="2" style="padding-top:8px"><b>Expenses</b></td></tr>
+        ${sub(`Store & Workshop salaries (${Sx.salDetail.length})`, Sx.salary)}
+        ${Sx.wagesExtra ? sub('Other wages', Sx.wagesExtra) : ''}${Sx.freight ? sub('Freight / transport', Sx.freight) : ''}${Sx.rent ? sub('Rent', Sx.rent) : ''}${Sx.power ? sub('Electricity / gas / water', Sx.power) : ''}${Sx.otherExp ? sub('Other expenses', Sx.otherExp) : ''}
+        ${L('<b>Total expenses</b>', Sx.expTotal, 'b')}
+        <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${Sx.net < 0 ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${Sx.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(Sx.net)))}</b></td></tr>
+      </table>
+      <div class="small muted" style="margin-top:8px">Sales to own outlets are the same bills the outlets count as purchases, so in the family total they cancel out.${Sx.equip ? ` Equipment bought (not in profit): ${inr(Sx.equip)}.` : ''}</div>
+      ${Sx.salDetail.length ? `<details style="margin-top:6px"><summary class="small">Salary details</summary><div class="small">${Sx.salDetail.map((x) => `${esc(x.name)}: ${x.days} days · ${inr(Math.round(x.amount))}${x.paid ? '' : ' (monthly rate)'}`).join('<br>')}</div></details>` : ''}
+    </div>`;
+  const famNet = totalNet + (Sx ? Sx.net : 0);
+  const cashTotal = F ? F.bankStore + F.bankRaj + F.bankPune + F.cashOther + F.outletCash + F.wallets : 0;
+  const familyCard = !F ? '' : `<div class="card"><h3>Family total · ${esc(monthName(R.m))}</h3>
+      <table class="pl-table" style="width:100%;border-collapse:collapse">
+        ${all.map((r) => L(esc(r.o.name), r.net)).join('')}
+        ${Sx ? L('Store (Khatri + Classic + Workshop)', Sx.net) : ''}
+        <tr style="border-top:2px solid currentColor"><td><b>Family ${famNet < 0 ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;color:${famNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(famNet)))}</b></td></tr>
+        ${F.drawings ? L('Taken out by the family (not a cost)', F.drawings) : ''}
+        ${F.drawings ? L('<b>Left in the business</b>', famNet - F.drawings, 'b') : ''}
+      </table>
+      <div style="margin-top:10px"><b>Cash & bank at month end</b></div>
+      <table class="pl-table" style="width:100%;border-collapse:collapse">
+        ${L('Outlets: cash in hand (DayClose)', F.outletCash)}${L('Outlets: wallets (DayClose)', F.wallets)}
+        ${F.bankStore ? L('Store bank accounts', F.bankStore) : ''}${F.bankRaj ? L('QSR + 1 No. bank', F.bankRaj) : ''}${F.bankPune ? L('Camp + Kondhwa bank', F.bankPune) : ''}${F.cashOther ? L('Other cash', F.cashOther) : ''}
+        ${L('<b>Total cash & bank</b>', cashTotal, 'b')}
+      </table>
+      <div style="margin-top:10px"><b>Month-end checks</b></div>
+      <div class="small">${F.checks.map(([k, v]) => `${v === 'yes' ? '✓' : v === 'no' ? '✗' : v === 'partly' ? '◐' : '—'} ${esc(CHK[k])}${v === 'no' ? ' — figures depending on this are estimates' : ''}`).join('<br>')}</div>
+    </div>`;
   const summary = `<div class="card"><h3>All outlets · ${esc(monthName(R.m))}</h3><div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Income</th><th>Cost of goods</th><th>Gross</th><th>Expenses</th><th>Net</th></tr></thead><tbody>
     ${all.map((r) => `<tr><td>${esc(r.o.name)}</td><td>${inr(Math.round(r.income))}</td><td>${inr(Math.round(r.cogs))}</td><td>${inr(Math.round(r.gross))}</td><td>${inr(Math.round(r.gross - r.net))}</td><td style="color:${r.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${r.net < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(r.net)))}</b></td></tr>`).join('')}
     <tr><td><b>Total</b></td><td><b>${inr(Math.round(T('income')))}</b></td><td><b>${inr(Math.round(T('cogs')))}</b></td><td><b>${inr(Math.round(T('gross')))}</b></td><td><b>${inr(Math.round(T('gross') - totalNet))}</b></td><td style="color:${totalNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${totalNet < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(totalNet)))}</b></td></tr>
@@ -2320,8 +2464,10 @@ VIEWS.plReport = async () => {
       <div class="grow"><div class="t1">P&L · ${esc(monthName(R.m))}</div><div class="t2">Generated ${esc(new Date(R.generated).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' }))}</div></div></div>
     <div class="body">
       <div class="btnrow no-print"><button class="btn teal" data-act="plPrint">🖨 Print / save as PDF</button><button class="btn ghost" data-act="plShare">📤 WhatsApp summary</button></div>
+      ${familyCard}
       ${summary}
       ${all.map(stmt).join('')}
+      ${storeStmt}
     </div></div>`;
 };
 ACT.plPrint = () => window.print();
@@ -2329,8 +2475,9 @@ ACT.plShare = () => {
   const R = S.plReport; if (!R) return;
   const lines = [`*P&L · ${monthName(R.m)}*`];
   for (const r of Object.values(R.res)) lines.push(`${r.o.name}: Sales ${inr(Math.round(r.income))} · ${r.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(r.net)))}`);
-  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0);
-  lines.push(`*Total: ${tot < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(tot)))}*`);
+  if (R.store) lines.push(`Store: Sales ${inr(Math.round(R.store.income))} · ${R.store.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(R.store.net)))}`);
+  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0) + (R.store ? R.store.net : 0);
+  lines.push(`*Family total: ${tot < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(tot)))}*`);
   window.open('https://wa.me/?text=' + encodeURIComponent(lines.join('\n')), '_blank');
 };
 ACT.openPLSaved = async () => {
@@ -2341,7 +2488,9 @@ ACT.openPLSaved = async () => {
   const m = data[0].month;
   const res = {};
   for (const x of data.filter((d) => d.month === m)) { const o = outletById(x.outlet_id); if (o) res[o.id] = { ...x.data, o }; }
-  S.plReport = { m, to: monthEnd(m), res, generated: data[0].generated_at };
+  const ex = await sb.from('admin_settings').select('value').eq('key', 'pl_report_extra:' + m).maybeSingle();
+  let extra = {}; try { extra = JSON.parse(ex.data?.value || '{}'); } catch {}
+  S.plReport = { m, to: monthEnd(m), res, store: extra.store, family: extra.family, generated: data[0].generated_at };
   go('plReport');
 };
 

@@ -342,3 +342,15 @@ th:first-child,td:first-child{white-space:normal;min-width:110px}
   .btnrow{grid-template-columns:1fr 1fr}
   .btnrow .btn{font-size:14px}
 }
+/* 1.9.5 */
+.attt .ao{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.attt .ao span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attt .ao b{flex:0 0 auto;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.grid2>:last-child:nth-child(odd){grid-column:1/-1}
+.tabs{flex-wrap:wrap;overflow:visible}
+.topbar .grow{min-width:0}
+@media (max-width:600px){
+  .topbar{gap:6px}
+  .topbar [data-act=signOut]{display:none}
+  .topbar .icon-btn{width:40px;height:40px;flex:0 0 auto}
+}

@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.4';
+const APP_VERSION = '1.9.5';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -494,7 +494,7 @@ VIEWS.home = async (r) => {
     if (!att.on || !['CAMP', 'KONDHWA'].includes(String(o.code || '').toUpperCase()) && !att.staff.some((p) => p.where === o.id)) return '';
     const here = att.staff.filter((p) => p.where === o.id);
     if (!here.length) return `<div class="attt ${attAbsentAfterNoon(date) ? 'bad' : ''}">👥 nobody punched in here</div>`;
-    return `<div class="attt"><div class="ap">👥 ${here.length} here</div>${here.map((p) => `<div class="ao">${esc(p.name)} · ${p.outAt ? 'out ' + hhmm(p.outAt) : 'in ' + hhmm(p.lastInAt)}</div>`).join('')}</div>`;
+    return `<div class="attt"><div class="ap">👥 ${here.length} here</div>${here.map((p) => `<div class="ao"><span>${esc(p.name)}</span><b>${p.outAt ? 'out ' + hhmm(p.outAt) : hhmm(p.lastInAt)}</b></div>`).join('')}</div>`;
   };
   const notIn = att.on ? attNotIn(att) : [];
   const pend = att.on ? att.staff.reduce((a, p) => a + p.pending.length, 0) : 0;
@@ -1935,7 +1935,7 @@ async function loadHealth(force = false) {
 function healthCardHtml(list, open) {
   const dot = (st) => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${st === 'ok' ? 'var(--teal)' : st === 'warn' ? '#e0a100' : 'var(--short)'};margin-right:8px;flex:none"></span>`;
   const bad = list.filter((x) => x.st === 'bad').length, warn = list.filter((x) => x.st === 'warn').length;
-  const head = bad ? `${bad} link(s) need attention` : warn ? `All working · ${warn} to keep an eye on` : 'All links working ✓';
+  const head = bad ? `${bad} need attention` : warn ? `OK · ${warn} to watch` : 'All working ✓';
   return `<button class="banner ${bad ? 'b-short' : warn ? 'b-note' : 'b-ok'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="healthToggle">🩺 System health · ${esc(head)} ${open ? '▴' : '▾'}</button>
     ${open ? `<div class="card" style="margin-top:-4px"><div class="list">${list.map((x) => `<div class="li" style="align-items:flex-start">${dot(x.st)}<div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${esc(x.text)}</div>${x.st !== 'ok' && x.fix ? `<div class="s" style="color:var(--short)">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>
       <div class="btnrow" style="margin-top:6px"><button class="btn ghost sm" data-act="healthRefresh">Check again</button></div></div>` : ''}`;

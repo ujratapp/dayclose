@@ -5,8 +5,9 @@
 // =====================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
+import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.8.7';
+const APP_VERSION = '1.8.8';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -1029,6 +1030,10 @@ SHEETS.closeDay = (s) => {
     <button class="btn teal" data-act="confirmClose">Send to manager · मैनेजर को भेजें</button>`;
 };
 
+// Simple read-only sheet
+SHEETS.info = (s) => `<div class="sheet-head"><div class="t">${esc(s.title)}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
+  <div style="max-height:65vh;overflow:auto">${s.body}</div>`;
+
 // Generic form
 SHEETS.form = (s) => `<div class="sheet-head"><div class="t">${esc(s.title)}</div><button class="close" aria-label="Close" data-act="closeSheet">×</button></div>
   ${s.fields.map((f) => {
@@ -1738,11 +1743,12 @@ async function openCount(outletId, date, replace = false, swap = false) {
 VIEWS.stock = async (r) => {
   const date = r.date || todayIST();
   const outlets = S.outlets.filter((o) => o.kind === 'outlet');
-  const [cq, pq, lastQ, recentQ] = await Promise.all([
+  const [cq, pq, lastQ, recentQ, trQ] = await Promise.all([
     sb.from('stock_counts').select('*').eq('count_date', date),
     sb.from('prices').select('price_group,source'),
     sb.from('admin_settings').select('value').eq('key', 'restokk_last_import').maybeSingle(),
     sb.from('stock_counts').select('*').order('count_date', { ascending: false }).limit(20),
+    sb.from('stock_transfers').select('*').order('date', { ascending: false }).limit(30).then((r) => r, () => ({ data: [] })),
   ]);
   for (const x of [cq, pq, recentQ]) if (x.error) throw x.error;
   const byOutlet = Object.fromEntries(cq.data.map((c) => [c.outlet_id, c]));
@@ -1777,6 +1783,14 @@ VIEWS.stock = async (r) => {
           <button class="btn ghost" data-act="openBillsArchive">Bill photos & space</button>
           <button class="btn ghost" data-act="restokkSetup">Restokk link setup</button>
         </div>
+      </div>
+      <div class="card"><h3>Stock sent between outlets</h3>
+        <div class="small muted" style="margin-bottom:8px">Goods moved without a bill (e.g. Kondhwa → Camp). Paste the WhatsApp list; any date, back dates too.</div>
+        <div class="list">${(trQ.data || []).map((x) => `<button class="li" data-act="openTransfer" data-id="${x.id}">
+          <div class="grow"><div class="t">${esc(outletById(x.from_outlet)?.name || '?')} → ${esc(outletById(x.to_outlet)?.name || '?')} · ${esc(fmtDate(x.date))}</div>
+          <div class="s">${(x.lines || []).length} items${x.unpriced ? ` · <b style="color:var(--short)">${x.unpriced} without price</b>` : ''}${x.note ? ' · ' + esc(x.note) : ''}</div></div>
+          <div class="a">${inr(x.total_value || 0)}</div></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div>
+        <div class="btnrow" style="margin-top:8px"><button class="btn teal" data-act="newTransfer">📋 Stock sent — paste list</button></div>
       </div>
       <div class="card"><h3>Recent counts</h3><div class="list">${recentQ.data.map((c) => `<button class="li" data-act="openCountId" data-id="${c.id}" data-outlet="${c.outlet_id}">
         <div class="grow"><div class="t">${esc(outletById(c.outlet_id)?.name || '')} · ${esc(fmtDate(c.count_date))}</div><div class="s">${esc(c.status)} · ${c.item_count || 0} items</div></div>
@@ -1827,6 +1841,7 @@ VIEWS.count = async (r) => {
       <label for="cnt_q" class="hidden">Search item</label>
       <input class="in" id="cnt_q" placeholder="Search item · सामान खोजें" value="${esc(S.countSearch || '')}" style="height:46px" autocomplete="off">
       ${editable ? `<button class="btn ghost sm" data-act="addCountItem">+ Item</button>` : ''}
+      ${editable && admin ? `<button class="btn ghost sm" data-act="pasteCount">📋 Paste list</button>` : ''}
     </div>
     <div class="body" style="gap:0">
       ${!rows.length ? `<div class="banner b-note">No items yet. ${admin ? 'Update prices from Restokk / scan invoices first, or add items with "+ Item".' : 'Tap "+ Item" to add what you have.'}</div>` : ''}
@@ -1858,6 +1873,147 @@ async function saveQty(k, val) {
   if (error) return fail(error);
   x.qty = qty;
 }
+// ---------- WhatsApp stock list → stock count / stock sent between outlets ----------
+async function stockCatalog(outletId) {
+  const g = groupOf(outletId);
+  const [pq, aq] = await Promise.all([
+    sb.from('prices').select('item_key,name,name_hi,unit,rate,price_group').eq('price_group', g),
+    sb.from('admin_settings').select('value').eq('key', 'stock_aliases').maybeSingle(),
+  ]);
+  if (pq.error) throw pq.error;
+  let aliases = {};
+  try { aliases = JSON.parse(aq.data?.value || '{}'); } catch {}
+  const catalog = pq.data.map((p) => ({ key: p.item_key, name: p.name || p.item_key, name_hi: p.name_hi || '', unit: p.unit || '', rate: p.rate }));
+  return { catalog, aliases };
+}
+const newKey = (name) => 'm:' + aliasKey(name).replace(/\s+/g, '-').slice(0, 60);
+ACT.pasteCount = () => {
+  const C = S._count; if (!C) return;
+  S.paste = { target: 'count', countId: C.c.id, outletId: C.c.outlet_id, date: C.c.count_date, text: '' };
+  go('stockPaste');
+};
+ACT.newTransfer = () => {
+  const outlets = S.outlets.filter((o) => o.kind === 'outlet');
+  const kon = outlets.find((o) => /kondhwa/i.test(o.name)), camp = outlets.find((o) => /camp/i.test(o.name));
+  const opts = outlets.map((o) => [o.id, o.name]);
+  openSheet({
+    type: 'form', title: 'Stock sent between outlets',
+    fields: [
+      { key: 'date', label: 'Date the goods went (back date is fine)', type: 'date', value: todayIST() },
+      { key: 'from', label: 'From', type: 'select', options: opts, value: kon?.id || outlets[0]?.id },
+      { key: 'to', label: 'To', type: 'select', options: opts, value: camp?.id || outlets[1]?.id },
+      { key: 'note', label: 'Note (optional)', type: 'text', value: '' },
+    ],
+    hint: 'Next: paste the WhatsApp list of what was sent.',
+    onSave: async (v) => {
+      if (!v.date) throw new Error('Choose the date');
+      if (v.from === v.to) throw new Error('From and To must be different outlets');
+      S.paste = { target: 'transfer', outletId: v.from, toOutlet: v.to, date: v.date, note: v.note || '', text: '' };
+      setTimeout(() => go('stockPaste'), 50);
+    },
+  });
+};
+ACT.openTransfer = async (el) => {
+  const { data: x, error } = await sb.from('stock_transfers').select('*').eq('id', el.dataset.id).single();
+  if (error) return fail(error);
+  const rows = (x.lines || []).map((l) => `<div class="row"><span class="l">${esc(l.name)} · ${esc(String(l.qty ?? ''))} ${esc(l.unit || '')}</span><span>${l.value != null ? inr(l.value) : '<b style="color:var(--short)">no price</b>'}</span></div>`).join('');
+  openSheet({ type: 'info', title: `${outletById(x.from_outlet)?.name} → ${outletById(x.to_outlet)?.name} · ${fmtDate(x.date)}`,
+    body: `${rows}<div class="hr"></div><div class="row b"><span>Total</span><span>${inr(x.total_value || 0)}</span></div>${x.note ? `<div class="small muted">${esc(x.note)}</div>` : ''}
+      <div class="btnrow" style="margin-top:10px"><button class="btn danger" data-act="deleteTransfer" data-id="${x.id}">Delete</button></div>` });
+};
+ACT.deleteTransfer = async (el) => {
+  if (!confirm('Delete this stock transfer?')) return;
+  const { error } = await sb.from('stock_transfers').delete().eq('id', el.dataset.id);
+  if (error) return fail(error);
+  closeSheet(); toast('Deleted'); refresh();
+};
+ACT.pasteRead = async () => {
+  const P = S.paste; if (!P) return;
+  P.text = $('#paste_txt')?.value || '';
+  const parsed = parseList(P.text);
+  if (!parsed.length) return toast('No items found in the text');
+  const { catalog, aliases } = await stockCatalog(P.outletId);
+  P.catalog = catalog; P.aliases = aliases;
+  P.lines = matchList(parsed, catalog, aliases).map((l, i) => ({ ...l, i, pick: l.match ? l.match.key : (l.name ? 'new' : 'skip') }));
+  render();
+};
+ACT.pasteBack = () => { if (S.paste) S.paste.lines = null; render(); };
+ACT.pasteSave = async (el) => {
+  const P = S.paste; if (!P?.lines) return;
+  const rows = [];
+  for (const l of P.lines) {
+    const pick = $(`#pk_${l.i}`)?.value || l.pick;
+    const qtyS = $(`#pq_${l.i}`)?.value;
+    if (pick === 'skip') continue;
+    const qty = qtyS === '' || qtyS == null ? null : num(qtyS);
+    if (qty == null) continue;
+    const item = pick === 'new' ? null : P.catalog.find((c) => c.key === pick);
+    rows.push({ l, item, qty, key: item ? item.key : newKey(l.name), name: item ? item.name : l.name.replace(/\b\w/g, (c) => c.toUpperCase()), unit: item ? item.unit : l.unit, rate: item?.rate ?? null });
+  }
+  if (!rows.length) return toast('Nothing to save');
+  el.disabled = true;
+  try {
+    // remember the picks, so the same WhatsApp words match by themselves next time
+    const al = { ...(P.aliases || {}) };
+    for (const r of rows) if (r.item && r.l.name) al[aliasKey(r.l.name)] = r.item.key;
+    await sb.from('admin_settings').upsert({ key: 'stock_aliases', value: JSON.stringify(al) });
+    if (P.target === 'count') {
+      const { error } = await sb.from('stock_count_lines').upsert(rows.map((r) => ({
+        count_id: P.countId, outlet_id: P.outletId, item_key: r.key, name: r.name, unit: r.unit || null, qty: r.qty, sort: 100,
+      })), { onConflict: 'count_id,item_key' });
+      if (error) throw error;
+      toast(`${rows.length} items added to the count ✓`, 3000);
+      const id = P.countId, o = P.outletId; S.paste = null;
+      go('count', { countId: id, outletId: o }, true);
+    } else {
+      const lines = rows.map((r) => ({ item_key: r.key, name: r.name, unit: r.unit || null, qty: r.qty, rate: r.rate, value: r.rate != null ? Math.round(r.qty * r.rate * 100) / 100 : null, from_text: r.l.raw }));
+      const { error } = await sb.from('stock_transfers').insert({
+        date: P.date, from_outlet: P.outletId, to_outlet: P.toOutlet, note: P.note || null, lines, source_text: P.text,
+        total_value: lines.reduce((a, x) => a + (x.value || 0), 0), unpriced: lines.filter((x) => x.value == null).length,
+      });
+      if (error) throw error;
+      toast(`Stock sent saved ✓ (${rows.length} items)`, 3000);
+      S.paste = null;
+      go('stock', {}, true);
+    }
+  } catch (e) { fail(e); } finally { el.disabled = false; }
+};
+VIEWS.stockPaste = async () => {
+  const P = S.paste;
+  if (!P) return VIEWS.stock({});
+  const title = P.target === 'count' ? `Paste stock list · ${outletById(P.outletId)?.name || ''} · ${fmtDate(P.date)}`
+    : `Stock sent · ${outletById(P.outletId)?.name || ''} → ${outletById(P.toOutlet)?.name || ''} · ${fmtDate(P.date)}`;
+  const top = `<div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+    <div class="grow"><div class="t1">${esc(title)}</div><div class="t2">${P.lines ? 'Check each line, then Save' : 'Copy the WhatsApp message and paste it here'}</div></div></div>`;
+  if (!P.lines) {
+    return `<div class="screen wide">${top}<div class="body">
+      <div class="card"><label class="f" for="paste_txt">WhatsApp list</label>
+        <textarea class="in" id="paste_txt" rows="14" style="height:auto;min-height:260px;font-size:15px" placeholder="Spicy chicken 90kg&#10;12pkt tomato ketchup&#10;Palm oil adha pipa">${esc(P.text || '')}</textarea>
+        <div class="small muted" style="margin-top:6px">One item per line, any order: "Mayo 20 box", "12pkt ketchup", "1kg500grm", "adha pipa" all work.</div>
+        <div class="btnrow" style="margin-top:10px"><button class="btn teal" data-act="pasteRead">Read list</button></div></div>
+    </div></div>`;
+  }
+  const cat = [...P.catalog].sort((a, b) => a.name.localeCompare(b.name));
+  const opt = (c, sel) => `<option value="${esc(c.key)}" ${sel ? 'selected' : ''}>${esc(c.name)}${c.unit ? ' (' + esc(c.unit) + ')' : ''}</option>`;
+  const ok = P.lines.filter((l) => l.match).length;
+  return `<div class="screen wide">${top}<div class="body">
+    <div class="banner ${ok === P.lines.length ? 'b-ok' : 'b-note'}">${ok} of ${P.lines.length} lines matched by themselves. Check the quantity is in the item's unit (shown in brackets) — e.g. "Mayo 20 box" may need to become packets.</div>
+    <div class="card" style="padding:4px 12px"><div class="list">${P.lines.map((l) => {
+      const unitWarn = l.match && l.unit && l.match.unit && !l.match.unit.toLowerCase().startsWith(l.unit.slice(0, 2));
+      return `<div class="li" style="flex-wrap:wrap;gap:6px">
+        <div style="width:100%" class="small muted">“${esc(l.raw)}”${l.remembered ? ' · remembered' : ''}</div>
+        <select class="in" id="pk_${l.i}" style="flex:1;min-width:200px;height:44px;${l.match ? '' : 'border-color:var(--short)'}">
+          ${l.options.length ? `<optgroup label="Best matches">${l.options.map((c) => opt(c, c.key === l.pick)).join('')}</optgroup>` : ''}
+          <option value="new" ${l.pick === 'new' ? 'selected' : ''}>+ New item: ${esc(l.name)}</option>
+          <option value="skip" ${l.pick === 'skip' ? 'selected' : ''}>— Skip this line —</option>
+          <optgroup label="All items">${cat.map((c) => opt(c, false)).join('')}</optgroup>
+        </select>
+        <input class="in qtybox" id="pq_${l.i}" type="number" inputmode="decimal" step="any" value="${l.qty ?? ''}" placeholder="qty" style="width:96px;height:44px">
+        <span class="small" style="min-width:52px;${unitWarn ? 'color:var(--short);font-weight:600' : ''}">${esc(l.unit || '')}${unitWarn ? ' ⚠' : ''}</span>
+      </div>`; }).join('')}</div></div>
+    <div class="btnrow"><button class="btn ghost" data-act="pasteBack">Edit text</button><button class="btn teal" data-act="pasteSave">Save</button></div>
+  </div></div>`;
+};
 ACT.openCountTile = (el) => openCount(el.dataset.id, S.route.date || todayIST());
 ACT.openCountId = (el) => go('count', { countId: el.dataset.id, outletId: el.dataset.outlet });
 ACT.staffCount = () => {

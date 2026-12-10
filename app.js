@@ -542,460 +542,6 @@ VIEWS.home = async (r) => {
   </div>`;
 };
 
-// =====================================================================
-// SYSTEM HEALTH (admin home): when each automatic link last worked
-// =====================================================================
-let healthCache = null;
-const agoText = (ts) => {
-  if (!ts) return 'never';
-  const m = Math.round((Date.now() - new Date(ts).getTime()) / 60000);
-  if (m < 2) return 'just now';
-  if (m < 60) return m + ' min ago';
-  const h = Math.round(m / 60);
-  if (h < 48) return h + ' h ago';
-  return Math.round(h / 24) + ' days ago';
-};
-async function loadHealth(force = false) {
-  if (!force && healthCache && Date.now() - healthCache.at < 5 * 60000) return healthCache.list;
-  const list = [];
-  const age = (ts) => (ts ? (Date.now() - new Date(ts).getTime()) / 3600000 : 1e9);
-  const { data: h } = await sb.rpc('system_health');
-  const P = h?.pings || {};
-  // Tally -> Restockk (office computer)
-  try {
-    const key = await restokkKey();
-    if (key) {
-      const t = await restokkCall('dayclose_sync_health', { p_key: key });
-      const problem = /problem|not read|did not answer/i.test(t.status || '');
-      const a = age(t.last_sync);
-      list.push({ k: 'tally', name: 'Tally → Restockk', st: a > 6 || problem ? 'bad' : a > 2 ? 'warn' : 'ok',
-        text: `Last sync ${agoText(t.last_sync)}${problem ? ' · ' + String(t.status).slice(0, 120) : ''}`,
-        fix: 'Office computer: open Tally (real companies) and Restockk, then tap Sync.' });
-    } else list.push({ k: 'tally', name: 'Tally → Restockk', st: 'warn', text: 'Restokk link not set up', fix: 'Stock tab → Restokk link setup.' });
-  } catch (e) { list.push({ k: 'tally', name: 'Tally → Restockk', st: 'bad', text: 'Could not check: ' + (e.message || e), fix: '' }); }
-  // thumb machine (UJRAT reads eTimeOffice)
-  const tm = P.thumb_machine?.detail || P.ujrat_feed?.detail || {};
-  const ta = age(tm.etime_last_ok);
-  list.push({ k: 'thumb', name: 'Thumb machine → UJRAT', st: ta > 3 ? 'bad' : ta > 1 ? 'warn' : 'ok',
-    text: `Last punches read ${agoText(tm.etime_last_ok)}${tm.etime_last_error ? ' · ' + String(tm.etime_last_error).slice(0, 100) : ''}`,
-    fix: 'Check the machine has power and internet; eTimeOffice login in UJRAT settings.' });
-  // face punches -> UJRAT
-  const fa = age(P.face_to_ujrat?.last_ok);
-  list.push({ k: 'face', name: 'Face punches → UJRAT', st: fa > 1 ? 'bad' : fa > 0.4 ? 'warn' : 'ok', text: `Last read ${agoText(P.face_to_ujrat?.last_ok)}`, fix: 'Usually fixes itself within 10 minutes.' });
-  // UJRAT -> DayClose salaries
-  const ua = age(P.ujrat_feed?.last_ok);
-  list.push({ k: 'ujrat', name: 'UJRAT salaries → DayClose', st: ua > 3 ? 'bad' : ua > 1.5 ? 'warn' : 'ok', text: `Last update ${agoText(P.ujrat_feed?.last_ok)}`, fix: 'Sent every hour by UJRAT.' });
-  // Petpooja helper on the laptop
-  const pa = age(P.petpooja?.last_ok);
-  const waiting = Number(h?.petpooja_waiting || 0);
-  list.push({ k: 'petpooja', name: 'Petpooja auto-match (laptop)', st: !P.petpooja ? 'warn' : pa > 30 || waiting ? 'bad' : pa > 14 ? 'warn' : 'ok',
-    text: !P.petpooja ? 'No contact yet since this check started' : `Last contact ${agoText(P.petpooja.last_ok)}${waiting ? ` · ${waiting} closed day(s) waiting for Petpooja` : ''}${P.petpooja.error && P.petpooja.last_error > P.petpooja.last_ok ? ' · ' + P.petpooja.error : ''}`,
-    fix: 'Turn on the laptop with the Petpooja helper, or enter Petpooja sales in Match.' });
-  // CashBook (uploaded at month end)
-  const ca = age(h?.cashbook_last) / 24;
-  list.push({ k: 'cashbook', name: 'CashBook wallet statement', st: ca > 40 ? 'warn' : 'ok', text: `Last upload ${agoText(h?.cashbook_last)}`, fix: 'Upload at month end (Wallet tab, or the P&L steps).' });
-  healthCache = { at: Date.now(), list };
-  return list;
-}
-function healthCardHtml(list, open) {
-  const dot = (st) => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${st === 'ok' ? 'var(--teal)' : st === 'warn' ? '#e0a100' : 'var(--short)'};margin-right:8px;flex:none"></span>`;
-  const bad = list.filter((x) => x.st === 'bad').length, warn = list.filter((x) => x.st === 'warn').length;
-  const head = bad ? `${bad} link(s) need attention` : warn ? `All working · ${warn} to keep an eye on` : 'All links working ✓';
-  return `<button class="banner ${bad ? 'b-short' : warn ? 'b-note' : 'b-ok'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="healthToggle">🩺 System health · ${esc(head)} ${open ? '▴' : '▾'}</button>
-    ${open ? `<div class="card" style="margin-top:-4px"><div class="list">${list.map((x) => `<div class="li" style="align-items:flex-start">${dot(x.st)}<div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${esc(x.text)}</div>${x.st !== 'ok' && x.fix ? `<div class="s" style="color:var(--short)">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>
-      <div class="btnrow" style="margin-top:6px"><button class="btn ghost sm" data-act="healthRefresh">Check again</button></div></div>` : ''}`;
-}
-async function paintHealth(force = false) {
-  const el = document.getElementById('health-card');
-  if (!el || !isAdmin()) return;
-  try {
-    const list = await loadHealth(force);
-    const el2 = document.getElementById('health-card');
-    if (el2) el2.innerHTML = healthCardHtml(list, !!S.healthOpen);
-  } catch (e) { console.warn('health', e); }
-}
-ACT.healthToggle = () => { S.healthOpen = !S.healthOpen; paintHealth(); };
-ACT.healthRefresh = () => paintHealth(true);
-
-// =====================================================================
-// MONTHLY P&L (profit & loss) — step by step, then one statement per outlet
-// =====================================================================
-const PL_PURCHASE = ['vegetables', 'grocery', 'dairy & bakery', 'meat & frozen', 'disposables & packaging', 'supplier payment'];
-const monthOf = (d) => d.slice(0, 8) + '01';
-const monthEnd = (m) => { const x = new Date(m + 'T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() + 1); x.setUTCDate(0); return x.toISOString().slice(0, 10); };
-const monthName = (m) => new Date(m + 'T00:00:00Z').toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-const plOutlets = () => S.outlets.filter((o) => o.kind === 'outlet');
-const isQsr = (o) => /qsr/i.test(o?.code || '') || /qsr/i.test(o?.name || '');
-const isOneNo = (o) => !isQsr(o) && /wrapstick|1\s*no/i.test(o?.name || '');
-const isCamp = (o) => /camp/i.test(o?.name || '');
-const isKon = (o) => /kondhwa/i.test(o?.name || '');
-// UJRAT outlet name -> DayClose outlet (Store & Workshop -> null: not in any outlet P&L)
-function outletForUjrat(name) {
-  const n = String(name || '').toLowerCase();
-  if (/store|workshop/.test(n)) return null;
-  const os = plOutlets();
-  if (/camp/.test(n)) return os.find(isCamp) || null;
-  if (/kondhwa/.test(n)) return os.find(isKon) || null;
-  if (/qsr/.test(n)) return os.find(isQsr) || null;
-  if (/1\s*no|wrapstick/.test(n)) return os.find(isOneNo) || null;
-  return os.find((o) => o.name.toLowerCase() === n) || null;
-}
-const PL_STEPS = ['Month', 'CashBook', 'Stock sent', 'Stock counts', 'Store bills', 'Your payments', 'GST & other costs', 'Generate'];
-ACT.openPL = () => {
-  const today = todayIST();
-  const m = Number(today.slice(8, 10)) <= 15 ? monthOf(addDays(monthOf(today), -1)) : monthOf(today);
-  S.pl = { step: 0, month: m };
-  go('pl');
-};
-ACT.plStep = async (el) => { if (!S.pl) return; await plSaveInputs(); S.pl.step = Math.max(0, Math.min(PL_STEPS.length - 1, Number(el.dataset.n))); render(); };
-CHG.plMonth = (el) => { S.pl.month = el.value + '-01'; S.pl.inputs = null; render(); };
-async function plInputs() {
-  const P = S.pl;
-  if (!P.inputs) {
-    const { data, error } = await sb.from('pl_inputs').select('*').eq('month', P.month);
-    if (error) throw error;
-    P.inputs = data;
-  }
-  return P.inputs;
-}
-const plVal = (outletId, key) => S.pl?.inputs?.find((x) => x.outlet_id === outletId && x.key === key)?.amount;
-async function plPut(outletId, key, label, amount) {
-  const row = { month: S.pl.month, outlet_id: outletId, key, label, amount: Number(amount) || 0, updated_at: new Date().toISOString() };
-  const { error } = await sb.from('pl_inputs').upsert(row, { onConflict: 'month,outlet_id,key' });
-  if (error) throw error;
-  const i = S.pl.inputs.findIndex((x) => x.outlet_id === outletId && x.key === key);
-  if (i >= 0) S.pl.inputs[i] = row; else S.pl.inputs.push(row);
-}
-// fields on the current step: <input data-pl="outletId|key|label">
-async function plSaveInputs() {
-  const els = [...document.querySelectorAll('[data-pl]')];
-  for (const el of els) {
-    const [o, key, label] = el.dataset.pl.split('|');
-    if (el.value === '' && plVal(o, key) == null) continue;
-    try { await plPut(o, key, label, el.value === '' ? 0 : num(el.value)); } catch (e) { fail(e); }
-  }
-}
-ACT.plNext = async () => { await plSaveInputs(); S.pl.step = Math.min(PL_STEPS.length - 1, S.pl.step + 1); render(); };
-ACT.plBack = async () => { await plSaveInputs(); S.pl.step = Math.max(0, S.pl.step - 1); render(); };
-ACT.plCount = (el) => openCount(el.dataset.o, el.dataset.d);
-ACT.plOtherAdd = async (el) => {
-  const o = el.dataset.o;
-  openSheet({ type: 'form', title: `Other cost · ${outletById(o)?.name}`, fields: [
-    { key: 'label', label: 'What (rent, electricity, gas, equipment…)', type: 'text', value: '' },
-    { key: 'amt', label: 'Amount for the month (₹)', type: 'number', money: true, value: '' },
-    { key: 'eq', label: 'This is equipment (fryer, utensils…), not a running cost', type: 'check', value: false },
-  ], onSave: async (v) => {
-    if (!v.label) throw new Error('Write what it is');
-    await plPut(o, (v.eq ? 'equip:' : 'other:') + v.label.trim(), v.label.trim(), v.amt || 0);
-  } });
-};
-ACT.plOtherDel = async (el) => {
-  const { error } = await sb.from('pl_inputs').delete().eq('month', S.pl.month).eq('outlet_id', el.dataset.o).eq('key', el.dataset.k);
-  if (error) return fail(error);
-  S.pl.inputs = S.pl.inputs.filter((x) => !(x.outlet_id === el.dataset.o && x.key === el.dataset.k));
-  render();
-};
-
-VIEWS.pl = async () => {
-  const P = S.pl; if (!P) { ACT.openPL(); return ''; }
-  const m = P.month, to = monthEnd(m);
-  await plInputs();
-  const os = plOutlets();
-  const stepper = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${PL_STEPS.map((s, i) => `<button class="btn sm ${i === P.step ? 'teal' : 'ghost'}" style="width:auto" data-act="plStep" data-n="${i}">${i + 1}. ${esc(s)}</button>`).join('')}</div>`;
-  const nav = (nextLabel = 'Next →', skip = false) => `<div class="btnrow">${P.step ? '<button class="btn ghost" data-act="plBack">← Back</button>' : ''}${skip ? '<button class="btn ghost" data-act="plNext">Skip</button>' : ''}<button class="btn teal" data-act="plNext">${nextLabel}</button></div>`;
-  const money = (o, key, label, ph = '0') => `<input class="in money" type="number" inputmode="decimal" step="any" data-pl="${o}|${esc(key)}|${esc(label)}" value="${plVal(o, key) ?? ''}" placeholder="${ph}" style="height:46px">`;
-  let body = '';
-  if (P.step === 0) {
-    body = `<div class="card"><h3>Which month?</h3>
-      <input class="in" type="month" value="${m.slice(0, 7)}" data-change="plMonth" style="height:48px">
-      <div class="small muted" style="margin-top:8px">Do this after the month ends (on the 1st or later), when the closing stock is counted. You can come back to any step; what you type is saved.</div></div>${nav()}`;
-  } else if (P.step === 1) {
-    const { data: last } = await sb.from('cashbook_events').select('received_at').order('received_at', { ascending: false }).limit(1);
-    body = `<div class="card"><h3>Upload the CashBook wallet statement</h3>
-      <div class="small" style="margin-bottom:8px">Download the "Consolidated Company Account Statement" Excel for the whole month from CashBook and upload it. This brings every wallet payment into the outlets' days.</div>
-      <div class="small muted" style="margin-bottom:8px">Last upload: ${last?.[0] ? esc(new Date(last[0].received_at).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' })) : 'never'}</div>
-      <button class="btn teal" data-act="cbImport">Upload CashBook file (Excel)</button>
-      ${S.cbLast ? `<div class="small" style="margin-top:8px">Just uploaded: ${S.cbLast.added} added, ${S.cbLast.matched} matched, ${S.cbLast.seen_before} already there${S.cbLast.to_check ? `, <b>${S.cbLast.to_check} to check</b> in the Wallet tab` : ''}</div>` : ''}</div>${nav('Next →', true)}`;
-  } else if (P.step === 2) {
-    const { data: tr } = await sb.from('stock_transfers').select('*').gte('date', m).lte('date', to).order('date');
-    const sum = (tr || []).reduce((a, x) => a + Number(x.total_value || 0), 0);
-    body = `<div class="card"><h3>Stock sent between outlets</h3>
-      <div class="small" style="margin-bottom:8px">Paste the WhatsApp lists of goods sent (e.g. Kondhwa → Camp). Any date in the month.</div>
-      <div class="list">${(tr || []).map((x) => `<button class="li" data-act="openTransfer" data-id="${x.id}"><div class="grow"><div class="t">${esc(outletById(x.from_outlet)?.name)} → ${esc(outletById(x.to_outlet)?.name)} · ${esc(fmtDate(x.date))}</div><div class="s">${(x.lines || []).length} items${x.unpriced ? ` · <b style="color:var(--short)">${x.unpriced} without price</b>` : ''}</div></div><div class="a">${inr(x.total_value)}</div></button>`).join('') || '<div class="muted small">None this month</div>'}</div>
-      ${tr?.length ? `<div class="row b" style="margin-top:6px"><span>Total moved</span><span>${inr(sum)}</span></div>` : ''}
-      <button class="btn teal" style="margin-top:10px" data-act="newTransfer">📋 Paste a stock-sent list</button></div>
-      <div class="card"><h3>Days before the lists started</h3>
-      <div class="small" style="margin-bottom:6px">If goods moved from Kondhwa to Camp without notes, Camp + Kondhwa purchases up to this day are added together and shared by each outlet's sales. Leave empty if every movement is pasted above.</div>
-      <label class="f">Share purchases by sales up to day (1–31)</label>
-      <input class="in" type="number" inputmode="numeric" data-pl="${os.find(isKon)?.id || os[0]?.id}|pool_until|Pool Camp + Kondhwa purchases up to day" value="${plVal(os.find(isKon)?.id || os[0]?.id, 'pool_until') ?? ''}" placeholder="e.g. 10" style="height:46px;max-width:160px"></div>${nav('Next →', true)}`;
-  } else if (P.step === 3) {
-    const prev = addDays(m, -1);
-    const { data: cs } = await sb.from('stock_counts').select('*').in('count_date', [m, prev, to]);
-    const cnt = (o, d1, d2) => (cs || []).find((c) => c.outlet_id === o.id && (c.count_date === d1 || c.count_date === d2));
-    body = `<div class="card"><h3>Opening and closing stock</h3>
-      <div class="small" style="margin-bottom:8px">Opening = count on ${esc(fmtDate(m))} (or the night before). Closing = count on ${esc(fmtDate(to))}. Open a count to paste the WhatsApp list. No count = zero stock.</div>
-      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Opening</th><th>Closing</th></tr></thead><tbody>
-      ${os.map((o) => { const a = cnt(o, m, prev), b = cnt(o, to, to); const cell = (c, d) => `<button class="btn ghost sm" style="width:auto" data-act="plCount" data-o="${o.id}" data-d="${d}">${c ? `${inr(c.total_value || 0)} · ${esc(c.status)}${c.unpriced ? ` · ${c.unpriced} no price` : ''}` : 'Not counted · open'}</button>`;
-        return `<tr><td>${esc(o.name)}</td><td>${cell(a, a?.count_date || m)}</td><td>${cell(b, to)}</td></tr>`; }).join('')}
-      </tbody></table></div></div>${nav()}`;
-  } else if (P.step === 4) {
-    let rows = [], err = '';
-    const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
-    try { const key = await restokkKey(); if (key && parties.length) rows = await restokkCall('dayclose_invoices', { p_key: key, p_parties: parties, p_from: m, p_to: to }); } catch (e) { err = e.message || String(e); }
-    P.invoices = rows;
-    let syncTxt = '';
-    try { const key = await restokkKey(); if (key) { const t = await restokkCall('dayclose_sync_health', { p_key: key }); syncTxt = `Tally bills in Restockk up to ${t.last_bill ? fmtDate(t.last_bill) : '—'} · last sync ${agoText(t.last_sync)}`; if (t.last_bill && t.last_bill < to) syncTxt += ' — NOT complete for this month yet: sync Tally first.'; } } catch {}
-    body = `<div class="card"><h3>Store bills (Khatri Trading / Classic Food, real companies)</h3>
-      <div class="small muted" style="margin-bottom:6px">${esc(syncTxt)}</div>
-      ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
-      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Tally party</th><th>Bills</th><th>Amount</th></tr></thead><tbody>
-      ${os.map((o) => { const mine = rows.filter((r) => r.party === o.restokk_party); const amt = mine.reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
-        return `<tr><td>${esc(o.name)}</td><td>${esc(o.restokk_party || '— not linked')}</td><td>${mine.length}</td><td>${inr(amt)}</td></tr>`; }).join('')}
-      </tbody></table></div>
-      <div class="small muted" style="margin-top:6px">Counted as paid in cash on the bill date. Disposables are billed here by use.</div>
-      <button class="btn ghost sm" style="margin-top:8px;width:auto" data-act="restokkSetup">Change which Tally party belongs to which outlet</button></div>${nav()}`;
-  } else if (P.step === 5) {
-    const q = os.find(isQsr), one = os.find(isOneNo);
-    body = `<div class="card"><h3>Paid from your own wallet (not in DayClose)</h3>
-      ${q ? `<label class="f">Eggs + milk for shakes — QSR only (₹)</label>${money(q.id, 'owner:Eggs and milk', 'Eggs and milk (paid by owner)')}` : ''}
-      ${q || one ? `<label class="f" style="margin-top:10px">Staff ration goods — QSR + 1 No. together (₹)</label>${money((q || one).id, 'ration_total', 'Staff ration (QSR + 1 No.)')}
-      <div class="small muted">Split between QSR and 1 No. by number of staff (days worked from UJRAT).</div>` : ''}
-      <div class="small muted" style="margin-top:10px">Camp / Kondhwa shared items (buns etc. paid by Kondhwa for Camp): enter Camp's share; it moves from Kondhwa to Camp.</div>
-      ${os.find(isCamp) ? `<label class="f">Camp's share of Kondhwa's purchases (₹)</label>${money(os.find(isCamp).id, 'shift_in', 'Camp share of Kondhwa purchases')}` : ''}
-      </div>${nav('Next →', true)}`;
-  } else if (P.step === 6) {
-    const q = os.find(isQsr), kon = os.find(isKon);
-    let konOnline = 0;
-    if (kon) { const { data } = await sb.from('day_summary').select('online').eq('outlet_id', kon.id).gte('date', m).lte('date', to); konOnline = (data || []).reduce((a, d) => a + Number(d.online || 0), 0); }
-    const others = (o) => (P.inputs || []).filter((x) => x.outlet_id === o.id && (x.key.startsWith('other:') || x.key.startsWith('equip:')));
-    body = `${q ? `<div class="card"><h3>5% GST payable at QSR</h3>
-      ${money(q.id, 'gst_payable', 'GST payable (5%)', String(Math.round(konOnline * 0.05)))}
-      <div class="small muted">Leave empty to use 5% of Kondhwa's online receipts this month: ${inr(konOnline)} × 5% = ${inr(Math.round(konOnline * 0.05))}.</div></div>` : ''}
-      <div class="card"><h3>Other costs paid outside DayClose</h3>
-      <div class="small muted" style="margin-bottom:6px">Rent, electricity bill, gas, Petpooja subscription, internet, transport — only if NOT already entered in DayClose. Equipment is shown separately, not as food cost.</div>
-      ${os.map((o) => `<div style="margin:8px 0"><b>${esc(o.name)}</b>
-        ${others(o).map((x) => `<div class="row"><span class="l">${esc(x.label)}${x.key.startsWith('equip:') ? ' (equipment)' : ''}</span><span>${inr(x.amount)} <button class="btn ghost sm" style="width:auto;padding:0 8px" data-act="plOtherDel" data-o="${o.id}" data-k="${esc(x.key)}">✕</button></span></div>`).join('')}
-        <button class="btn ghost sm" style="width:auto" data-act="plOtherAdd" data-o="${o.id}">+ Add cost</button></div>`).join('')}
-      </div>${nav('Next →', true)}`;
-  } else {
-    body = `<div class="card"><h3>Generate the P&L statements</h3>
-      <div class="small" style="margin-bottom:8px">Makes one statement for each outlet for ${esc(monthName(m))}, plus all outlets together. Store & Workshop and Khatri Trading are separate businesses and are not included.</div>
-      <button class="btn teal" data-act="plGenerate">📊 Generate P&L for ${esc(monthName(m))}</button></div>${nav ? `<div class="btnrow"><button class="btn ghost" data-act="plBack">← Back</button></div>` : ''}`;
-  }
-  return `<div class="screen wide">
-    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
-      <div class="grow"><div class="t1">Profit & Loss · ${esc(monthName(m))}</div><div class="t2">Step ${P.step + 1} of ${PL_STEPS.length}: ${esc(PL_STEPS[P.step])}</div></div></div>
-    <div class="body">${stepper}${body}</div></div>`;
-};
-
-// ---------- the calculation ----------
-async function plCompute(m) {
-  const to = monthEnd(m), prev = addDays(m, -1);
-  const os = plOutlets();
-  const [dq, eq, cq, tq, sq, iq] = await Promise.all([
-    sb.from('day_summary').select('*').gte('date', m).lte('date', to).limit(5000),
-    sb.from('entries').select('date,outlet_id,kind,sub,mode,label,amount,category_id').gte('date', m).lte('date', to).limit(50000),
-    sb.from('stock_counts').select('*').in('count_date', [prev, m, to]),
-    sb.from('stock_transfers').select('*').gte('date', m).lte('date', to),
-    sb.from('ujrat_salaries').select('*').eq('month', m),
-    sb.from('pl_inputs').select('*').eq('month', m),
-  ]);
-  for (const x of [dq, eq, cq, tq, sq, iq]) if (x.error) throw x.error;
-  // value the counts again (prices may have changed)
-  for (const c of cq.data) { if (c.status !== 'locked') { const v = await sb.rpc('value_count', { p_count: c.id }); if (!v.error && v.data) Object.assign(c, v.data); } }
-  let inv = [];
-  const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
-  let invNote = '';
-  try { const key = await restokkKey(); if (key && parties.length) inv = await restokkCall('dayclose_invoices', { p_key: key, p_parties: parties, p_from: m, p_to: to }); } catch (e) { invNote = 'Store bills could not be read: ' + (e.message || e); }
-  const inp = (o, k) => Number(iq.data.find((x) => x.outlet_id === o && x.key === k)?.amount || 0);
-  const anyInp = (k) => iq.data.find((x) => x.key === k);
-  const catName = (id) => (S.cats.find((c) => c.id === id)?.name || 'Other');
-  const isPurchase = (e) => e.kind === 'expense' && PL_PURCHASE.includes(catName(e.category_id).trim().toLowerCase());
-
-  // salaries: each person's month salary shared by days worked at each outlet
-  const sal = {}; const salDetail = {};
-  const byStaff = {};
-  for (const r of sq.data) (byStaff[r.staff_name] = byStaff[r.staff_name] || []).push(r);
-  for (const [name, rows] of Object.entries(byStaff)) {
-    const total = rows[0].paid != null ? Number(rows[0].paid) : Number(rows[0].monthly_salary || 0);
-    const md = rows.reduce((a, r) => a + Number(r.days || 0), 0);
-    for (const r of rows) {
-      const o = outletForUjrat(r.outlet); if (!o) continue;
-      const share = md > 0 ? total * Number(r.days || 0) / md : total / rows.length;
-      sal[o.id] = (sal[o.id] || 0) + share;
-      (salDetail[o.id] = salDetail[o.id] || []).push({ name, days: Number(r.days || 0), amount: share, paid: rows[0].paid != null });
-    }
-  }
-  // staff-days for the ration split
-  const staffDays = (o) => (salDetail[o.id] || []).reduce((a, x) => a + (x.days || 0), 0) || (salDetail[o.id] || []).length;
-
-  const res = {};
-  for (const o of os) {
-    const days = dq.data.filter((d) => d.outlet_id === o.id);
-    const ents = eq.data.filter((e) => e.outlet_id === o.id);
-    const salesDays = days.filter((d) => d.petpooja_sales != null);
-    const sales = salesDays.reduce((a, d) => a + Number(d.petpooja_sales), 0);
-    const missingSales = days.filter((d) => d.petpooja_sales == null && Number(d.expected_sales || 0) > 0);
-    const salesEst = missingSales.reduce((a, d) => a + Number(d.expected_sales || 0), 0);
-    const otherIncome = ents.filter((e) => e.kind === 'sale' && e.sub === 'other').reduce((a, e) => a + Number(e.amount), 0);
-    const open = cq.data.find((c) => c.outlet_id === o.id && (c.count_date === m || c.count_date === prev));
-    const close = cq.data.find((c) => c.outlet_id === o.id && c.count_date === to);
-    const myInv = inv.filter((r) => r.party && r.party === o.restokk_party);
-    const storeBills = myInv.reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
-    const localBuy = ents.filter(isPurchase).reduce((a, e) => a + Number(e.amount), 0);
-    const tIn = tq.data.filter((t) => t.to_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
-    const tOut = tq.data.filter((t) => t.from_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
-    const expByCat = {};
-    for (const e of ents.filter((e) => e.kind === 'expense' && !isPurchase(e))) expByCat[catName(e.category_id)] = (expByCat[catName(e.category_id)] || 0) + Number(e.amount);
-    const comp = ents.filter((e) => e.kind === 'adjustment' && e.sub === 'complimentary').reduce((a, e) => a + Number(e.amount), 0);
-    const short = days.filter((d) => Number(d.difference) > 0).reduce((a, d) => a + Number(d.difference), 0);
-    const excess = days.filter((d) => Number(d.difference) < 0).reduce((a, d) => a - Number(d.difference), 0);
-    const others = iq.data.filter((x) => x.outlet_id === o.id && x.key.startsWith('other:')).map((x) => ({ label: x.label, amount: Number(x.amount) }));
-    const equip = iq.data.filter((x) => x.outlet_id === o.id && x.key.startsWith('equip:')).map((x) => ({ label: x.label, amount: Number(x.amount) }));
-    res[o.id] = { o, sales, salesEst, missingSales: missingSales.length, closedDays: days.length, otherIncome, open: Number(open?.total_value || 0), openCount: !!open, openUnpriced: open?.unpriced || 0,
-      close: Number(close?.total_value || 0), closeCount: !!close, closeUnpriced: close?.unpriced || 0, storeBills, storeBillCount: myInv.length, localBuy, tIn, tOut,
-      owner: [], expByCat, comp, short, excess, others, equip, salary: sal[o.id] || 0, salDetail: salDetail[o.id] || [], gst: 0, shift: 0 };
-  }
-  // your own payments
-  const q = os.find(isQsr), one = os.find(isOneNo), camp = os.find(isCamp), kon = os.find(isKon);
-  if (q && res[q.id]) { const eg = inp(q.id, 'owner:Eggs and milk'); if (eg) res[q.id].owner.push({ label: 'Eggs + milk (paid by owner)', amount: eg }); }
-  const ration = q ? inp(q.id, 'ration_total') : one ? inp(one.id, 'ration_total') : 0;
-  if (ration && (q || one)) {
-    const dq_ = q ? staffDays(q) : 0, d1 = one ? staffDays(one) : 0, tot = dq_ + d1 || 1;
-    if (q) res[q.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(dq_ / tot * 100)}%)`, amount: ration * dq_ / tot });
-    if (one) res[one.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(d1 / tot * 100)}%)`, amount: ration * d1 / tot });
-  }
-  // GST payable at QSR (default 5% of Kondhwa's online receipts)
-  if (q) {
-    const g = anyInp('gst_payable') && iq.data.find((x) => x.outlet_id === q.id && x.key === 'gst_payable');
-    const konOnline = kon ? dq.data.filter((d) => d.outlet_id === kon.id).reduce((a, d) => a + Number(d.online || 0), 0) : 0;
-    res[q.id].gst = g && Number(g.amount) ? Number(g.amount) : Math.round(konOnline * 0.05);
-    res[q.id].gstNote = g && Number(g.amount) ? 'as entered' : `5% of Kondhwa online ${inr(konOnline)}`;
-  }
-  // Camp's share of Kondhwa purchases
-  if (camp && kon) { const s = inp(camp.id, 'shift_in'); if (s) { res[camp.id].shift += s; res[kon.id].shift -= s; } }
-  // pooling: Camp + Kondhwa purchases up to day N shared by sales
-  const poolDay = Number(iq.data.find((x) => x.key === 'pool_until')?.amount || 0);
-  if (camp && kon && poolDay > 0) {
-    const until = m.slice(0, 8) + String(Math.min(poolDay, Number(to.slice(8)))).padStart(2, '0');
-    const buy = (o) => eq.data.filter((e) => e.outlet_id === o.id && e.date <= until && isPurchase(e)).reduce((a, e) => a + Number(e.amount), 0)
-      + inv.filter((r) => r.party && r.party === o.restokk_party && r.date <= until).reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
-    const sale = (o) => dq.data.filter((d) => d.outlet_id === o.id && d.date <= until).reduce((a, d) => a + Number(d.petpooja_sales ?? d.expected_sales ?? 0), 0);
-    const pool = buy(camp) + buy(kon), sc = sale(camp), sk = sale(kon);
-    if (sc + sk > 0) {
-      const campShare = pool * sc / (sc + sk);
-      const adj = campShare - buy(camp);
-      res[camp.id].shift += adj; res[kon.id].shift -= adj;
-      res[camp.id].poolNote = res[kon.id].poolNote = `1–${poolDay}: Camp + Kondhwa purchases ${inr(pool)} shared by sales (Camp ${Math.round(sc / (sc + sk) * 100)}%)`;
-    }
-  }
-  // totals
-  for (const r of Object.values(res)) {
-    r.ownerTotal = r.owner.reduce((a, x) => a + x.amount, 0);
-    r.purchases = r.storeBills + r.localBuy + r.ownerTotal + r.tIn - r.tOut + r.shift;
-    r.cogs = r.open + r.purchases - r.close;
-    r.income = r.sales + r.otherIncome;
-    r.gross = r.income - r.cogs;
-    r.expTotal = Object.values(r.expByCat).reduce((a, x) => a + x, 0);
-    r.othersTotal = r.others.reduce((a, x) => a + x.amount, 0);
-    r.net = r.gross - r.expTotal - r.salary - r.gst - r.othersTotal - r.short + r.excess;
-    r.equipTotal = r.equip.reduce((a, x) => a + x.amount, 0);
-  }
-  return { m, to, res, invNote, generated: new Date().toISOString() };
-}
-ACT.plGenerate = async (el) => {
-  el.disabled = true; toast('Working out the P&L…', 8000);
-  try {
-    const R = await plCompute(S.pl.month);
-    await sb.from('pl_reports').upsert(Object.values(R.res).map((r) => ({ month: R.m, outlet_id: r.o.id, data: { ...r, o: { id: r.o.id, name: r.o.name } }, generated_at: R.generated })), { onConflict: 'month,outlet_id' });
-    S.plReport = R;
-    go('plReport');
-  } catch (e) { fail(e); } finally { el.disabled = false; }
-};
-VIEWS.plReport = async () => {
-  const R = S.plReport; if (!R) return VIEWS.pl();
-  const L = (label, v, cls = '') => `<tr class="${cls}"><td>${label}</td><td style="text-align:right;white-space:nowrap">${v == null ? '' : inr(Math.round(v))}</td></tr>`;
-  const sub = (label, v) => L(`<span style="padding-left:14px">${label}</span>`, v, 'muted');
-  const stmt = (r) => {
-    const warn = [];
-    if (!r.openCount && !isQsr(r.o) && !isOneNo(r.o)) warn.push('No opening stock count — taken as zero.');
-    if (!r.closeCount) warn.push('No closing stock count — taken as zero.');
-    if (r.openUnpriced || r.closeUnpriced) warn.push(`${r.openUnpriced + r.closeUnpriced} stock item(s) have no price.`);
-    if (r.missingSales) warn.push(`${r.missingSales} day(s) without Petpooja/Dwell sales (not counted; their entries add up to ${inr(r.salesEst)}).`);
-    if (r.o.restokk_party == null && r.storeBillCount === 0 && (isQsr(r.o) || isOneNo(r.o))) warn.push('Not linked to a Tally party — store bills missing.');
-    const loss = r.net < 0;
-    return `<div class="card pl-stmt" style="page-break-after:always">
-      <div style="text-align:center;margin-bottom:6px"><div style="font-size:18px;font-weight:700">${esc(r.o.name)}</div>
-        <div class="small">Profit & Loss Statement for ${esc(monthName(R.m))}</div></div>
-      ${warn.length ? `<div class="banner b-note small">${warn.map(esc).join('<br>')}</div>` : ''}
-      <table class="pl-table" style="width:100%;border-collapse:collapse">
-        <tr><th style="text-align:left">Particulars</th><th style="text-align:right">₹</th></tr>
-        <tr><td colspan="2"><b>Income</b></td></tr>
-        ${sub(`Sales (${esc(posName(r.o.id))})`, r.sales)}
-        ${r.otherIncome ? sub('Other income (oil / gatta)', r.otherIncome) : ''}
-        ${L('<b>Total income</b>', r.income, 'b')}
-        <tr><td colspan="2" style="padding-top:8px"><b>Cost of goods sold</b></td></tr>
-        ${sub('Opening stock', r.open)}
-        ${sub(`Store bills — Tally (${r.storeBillCount})`, r.storeBills)}
-        ${r.localBuy ? sub('Local purchases (cash / wallet)', r.localBuy) : ''}
-        ${r.owner.map((x) => sub(esc(x.label), x.amount)).join('')}
-        ${r.tIn ? sub('Stock received from other outlet', r.tIn) : ''}
-        ${r.tOut ? sub('Less: stock sent to other outlet', -r.tOut) : ''}
-        ${r.shift ? sub(r.shift > 0 ? 'Share of shared purchases' : 'Less: share given to other outlet', r.shift) : ''}
-        ${sub('Less: closing stock', -r.close)}
-        ${L('<b>Cost of goods sold</b>', r.cogs, 'b')}
-        ${L(`<b>Gross ${r.gross < 0 ? 'loss' : 'profit'}</b> <span class="small muted">(${r.income ? Math.round(r.gross / r.income * 100) : 0}% of income)</span>`, r.gross, 'b')}
-        <tr><td colspan="2" style="padding-top:8px"><b>Expenses</b></td></tr>
-        ${sub(`Staff salaries (${r.salDetail.length})`, r.salary)}
-        ${Object.entries(r.expByCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => sub(esc(k), v)).join('')}
-        ${r.gst ? sub(`GST payable 5% <span class="small">(${esc(r.gstNote || '')})</span>`, r.gst) : ''}
-        ${r.others.map((x) => sub(esc(x.label), x.amount)).join('')}
-        ${r.short ? sub('Cash short', r.short) : ''}
-        ${r.excess ? sub('Less: cash excess', -r.excess) : ''}
-        ${L('<b>Total expenses</b>', r.expTotal + r.salary + r.gst + r.othersTotal + r.short - r.excess, 'b')}
-        <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
-      </table>
-      <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>
-      ${r.salDetail.length ? `<details style="margin-top:6px"><summary class="small">Salary details</summary><div class="small">${r.salDetail.map((x) => `${esc(x.name)}: ${x.days} days · ${inr(Math.round(x.amount))}${x.paid ? '' : ' (monthly rate)'}`).join('<br>')}</div></details>` : ''}
-    </div>`;
-  };
-  const all = Object.values(R.res);
-  const T = (k) => all.reduce((a, r) => a + (r[k] || 0), 0);
-  const totalNet = T('net');
-  const summary = `<div class="card"><h3>All outlets · ${esc(monthName(R.m))}</h3><div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Income</th><th>Cost of goods</th><th>Gross</th><th>Expenses</th><th>Net</th></tr></thead><tbody>
-    ${all.map((r) => `<tr><td>${esc(r.o.name)}</td><td>${inr(Math.round(r.income))}</td><td>${inr(Math.round(r.cogs))}</td><td>${inr(Math.round(r.gross))}</td><td>${inr(Math.round(r.gross - r.net))}</td><td style="color:${r.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${r.net < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(r.net)))}</b></td></tr>`).join('')}
-    <tr><td><b>Total</b></td><td><b>${inr(Math.round(T('income')))}</b></td><td><b>${inr(Math.round(T('cogs')))}</b></td><td><b>${inr(Math.round(T('gross')))}</b></td><td><b>${inr(Math.round(T('gross') - totalNet))}</b></td><td style="color:${totalNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${totalNet < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(totalNet)))}</b></td></tr>
-    </tbody></table></div>${R.invNote ? `<div class="banner b-short small">${esc(R.invNote)}</div>` : ''}</div>`;
-  return `<div class="screen wide">
-    <div class="topbar no-print"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
-      <div class="grow"><div class="t1">P&L · ${esc(monthName(R.m))}</div><div class="t2">Generated ${esc(new Date(R.generated).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' }))}</div></div></div>
-    <div class="body">
-      <div class="btnrow no-print"><button class="btn teal" data-act="plPrint">🖨 Print / save as PDF</button><button class="btn ghost" data-act="plShare">📤 WhatsApp summary</button></div>
-      ${summary}
-      ${all.map(stmt).join('')}
-    </div></div>`;
-};
-ACT.plPrint = () => window.print();
-ACT.plShare = () => {
-  const R = S.plReport; if (!R) return;
-  const lines = [`*P&L · ${monthName(R.m)}*`];
-  for (const r of Object.values(R.res)) lines.push(`${r.o.name}: Sales ${inr(Math.round(r.income))} · ${r.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(r.net)))}`);
-  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0);
-  lines.push(`*Total: ${tot < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(tot)))}*`);
-  window.open('https://wa.me/?text=' + encodeURIComponent(lines.join('\n')), '_blank');
-};
-ACT.openPLSaved = async () => {
-  // re-open the last generated month without recalculating
-  const { data, error } = await sb.from('pl_reports').select('*').order('generated_at', { ascending: false }).limit(20);
-  if (error) return fail(error);
-  if (!data.length) return ACT.openPL();
-  const m = data[0].month;
-  const res = {};
-  for (const x of data.filter((d) => d.month === m)) { const o = outletById(x.outlet_id); if (o) res[o.id] = { ...x.data, o }; }
-  S.plReport = { m, to: monthEnd(m), res, generated: data[0].generated_at };
-  go('plReport');
-};
-
 // ---------- MATCH ----------
 VIEWS.match = async (r) => {
   const [sumQ, entQ] = await Promise.all([
@@ -2330,6 +1876,461 @@ async function saveQty(k, val) {
   if (error) return fail(error);
   x.qty = qty;
 }
+// =====================================================================
+// SYSTEM HEALTH (admin home): when each automatic link last worked
+// =====================================================================
+let healthCache = null;
+const agoText = (ts) => {
+  if (!ts) return 'never';
+  const m = Math.round((Date.now() - new Date(ts).getTime()) / 60000);
+  if (m < 2) return 'just now';
+  if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60);
+  if (h < 48) return h + ' h ago';
+  return Math.round(h / 24) + ' days ago';
+};
+async function loadHealth(force = false) {
+  if (!force && healthCache && Date.now() - healthCache.at < 5 * 60000) return healthCache.list;
+  const list = [];
+  const age = (ts) => (ts ? (Date.now() - new Date(ts).getTime()) / 3600000 : 1e9);
+  const { data: h } = await sb.rpc('system_health');
+  const P = h?.pings || {};
+  // Tally -> Restockk (office computer)
+  try {
+    const key = await restokkKey();
+    if (key) {
+      const t = await restokkCall('dayclose_sync_health', { p_key: key });
+      const problem = /problem|not read|did not answer/i.test(t.status || '');
+      const a = age(t.last_sync);
+      list.push({ k: 'tally', name: 'Tally → Restockk', st: a > 6 || problem ? 'bad' : a > 2 ? 'warn' : 'ok',
+        text: `Last sync ${agoText(t.last_sync)}${problem ? ' · ' + String(t.status).slice(0, 120) : ''}`,
+        fix: 'Office computer: open Tally (real companies) and Restockk, then tap Sync.' });
+    } else list.push({ k: 'tally', name: 'Tally → Restockk', st: 'warn', text: 'Restokk link not set up', fix: 'Stock tab → Restokk link setup.' });
+  } catch (e) { list.push({ k: 'tally', name: 'Tally → Restockk', st: 'bad', text: 'Could not check: ' + (e.message || e), fix: '' }); }
+  // thumb machine (UJRAT reads eTimeOffice)
+  const tm = P.thumb_machine?.detail || P.ujrat_feed?.detail || {};
+  const ta = age(tm.etime_last_ok);
+  list.push({ k: 'thumb', name: 'Thumb machine → UJRAT', st: ta > 3 ? 'bad' : ta > 1 ? 'warn' : 'ok',
+    text: `Last punches read ${agoText(tm.etime_last_ok)}${tm.etime_last_error ? ' · ' + String(tm.etime_last_error).slice(0, 100) : ''}`,
+    fix: 'Check the machine has power and internet; eTimeOffice login in UJRAT settings.' });
+  // face punches -> UJRAT
+  const fa = age(P.face_to_ujrat?.last_ok);
+  list.push({ k: 'face', name: 'Face punches → UJRAT', st: fa > 1 ? 'bad' : fa > 0.4 ? 'warn' : 'ok', text: `Last read ${agoText(P.face_to_ujrat?.last_ok)}`, fix: 'Usually fixes itself within 10 minutes.' });
+  // UJRAT -> DayClose salaries
+  const ua = age(P.ujrat_feed?.last_ok);
+  list.push({ k: 'ujrat', name: 'UJRAT salaries → DayClose', st: ua > 3 ? 'bad' : ua > 1.5 ? 'warn' : 'ok', text: `Last update ${agoText(P.ujrat_feed?.last_ok)}`, fix: 'Sent every hour by UJRAT.' });
+  // Petpooja helper on the laptop
+  const pa = age(P.petpooja?.last_ok);
+  const waiting = Number(h?.petpooja_waiting || 0);
+  list.push({ k: 'petpooja', name: 'Petpooja auto-match (laptop)', st: !P.petpooja ? 'warn' : pa > 30 || waiting ? 'bad' : pa > 14 ? 'warn' : 'ok',
+    text: !P.petpooja ? 'No contact yet since this check started' : `Last contact ${agoText(P.petpooja.last_ok)}${waiting ? ` · ${waiting} closed day(s) waiting for Petpooja` : ''}${P.petpooja.error && P.petpooja.last_error > P.petpooja.last_ok ? ' · ' + P.petpooja.error : ''}`,
+    fix: 'Turn on the laptop with the Petpooja helper, or enter Petpooja sales in Match.' });
+  // CashBook (uploaded at month end)
+  const ca = age(h?.cashbook_last) / 24;
+  list.push({ k: 'cashbook', name: 'CashBook wallet statement', st: ca > 40 ? 'warn' : 'ok', text: `Last upload ${agoText(h?.cashbook_last)}`, fix: 'Upload at month end (Wallet tab, or the P&L steps).' });
+  healthCache = { at: Date.now(), list };
+  return list;
+}
+function healthCardHtml(list, open) {
+  const dot = (st) => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${st === 'ok' ? 'var(--teal)' : st === 'warn' ? '#e0a100' : 'var(--short)'};margin-right:8px;flex:none"></span>`;
+  const bad = list.filter((x) => x.st === 'bad').length, warn = list.filter((x) => x.st === 'warn').length;
+  const head = bad ? `${bad} link(s) need attention` : warn ? `All working · ${warn} to keep an eye on` : 'All links working ✓';
+  return `<button class="banner ${bad ? 'b-short' : warn ? 'b-note' : 'b-ok'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="healthToggle">🩺 System health · ${esc(head)} ${open ? '▴' : '▾'}</button>
+    ${open ? `<div class="card" style="margin-top:-4px"><div class="list">${list.map((x) => `<div class="li" style="align-items:flex-start">${dot(x.st)}<div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${esc(x.text)}</div>${x.st !== 'ok' && x.fix ? `<div class="s" style="color:var(--short)">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>
+      <div class="btnrow" style="margin-top:6px"><button class="btn ghost sm" data-act="healthRefresh">Check again</button></div></div>` : ''}`;
+}
+async function paintHealth(force = false) {
+  const el = document.getElementById('health-card');
+  if (!el || !isAdmin()) return;
+  try {
+    const list = await loadHealth(force);
+    const el2 = document.getElementById('health-card');
+    if (el2) el2.innerHTML = healthCardHtml(list, !!S.healthOpen);
+  } catch (e) { console.warn('health', e); }
+}
+ACT.healthToggle = () => { S.healthOpen = !S.healthOpen; paintHealth(); };
+ACT.healthRefresh = () => paintHealth(true);
+
+// =====================================================================
+// MONTHLY P&L (profit & loss) — step by step, then one statement per outlet
+// =====================================================================
+const PL_PURCHASE = ['vegetables', 'grocery', 'dairy & bakery', 'meat & frozen', 'disposables & packaging', 'supplier payment'];
+const monthOf = (d) => d.slice(0, 8) + '01';
+const monthEnd = (m) => { const x = new Date(m + 'T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() + 1); x.setUTCDate(0); return x.toISOString().slice(0, 10); };
+const monthName = (m) => new Date(m + 'T00:00:00Z').toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const plOutlets = () => S.outlets.filter((o) => o.kind === 'outlet');
+const isQsr = (o) => /qsr/i.test(o?.code || '') || /qsr/i.test(o?.name || '');
+const isOneNo = (o) => !isQsr(o) && /wrapstick|1\s*no/i.test(o?.name || '');
+const isCamp = (o) => /camp/i.test(o?.name || '');
+const isKon = (o) => /kondhwa/i.test(o?.name || '');
+// UJRAT outlet name -> DayClose outlet (Store & Workshop -> null: not in any outlet P&L)
+function outletForUjrat(name) {
+  const n = String(name || '').toLowerCase();
+  if (/store|workshop/.test(n)) return null;
+  const os = plOutlets();
+  if (/camp/.test(n)) return os.find(isCamp) || null;
+  if (/kondhwa/.test(n)) return os.find(isKon) || null;
+  if (/qsr/.test(n)) return os.find(isQsr) || null;
+  if (/1\s*no|wrapstick/.test(n)) return os.find(isOneNo) || null;
+  return os.find((o) => o.name.toLowerCase() === n) || null;
+}
+const PL_STEPS = ['Month', 'CashBook', 'Stock sent', 'Stock counts', 'Store bills', 'Your payments', 'GST & other costs', 'Generate'];
+ACT.openPL = () => {
+  const today = todayIST();
+  const m = Number(today.slice(8, 10)) <= 15 ? monthOf(addDays(monthOf(today), -1)) : monthOf(today);
+  S.pl = { step: 0, month: m };
+  go('pl');
+};
+ACT.plStep = async (el) => { if (!S.pl) return; await plSaveInputs(); S.pl.step = Math.max(0, Math.min(PL_STEPS.length - 1, Number(el.dataset.n))); render(); };
+CHG.plMonth = (el) => { S.pl.month = el.value + '-01'; S.pl.inputs = null; render(); };
+async function plInputs() {
+  const P = S.pl;
+  if (!P.inputs) {
+    const { data, error } = await sb.from('pl_inputs').select('*').eq('month', P.month);
+    if (error) throw error;
+    P.inputs = data;
+  }
+  return P.inputs;
+}
+const plVal = (outletId, key) => S.pl?.inputs?.find((x) => x.outlet_id === outletId && x.key === key)?.amount;
+async function plPut(outletId, key, label, amount) {
+  const row = { month: S.pl.month, outlet_id: outletId, key, label, amount: Number(amount) || 0, updated_at: new Date().toISOString() };
+  const { error } = await sb.from('pl_inputs').upsert(row, { onConflict: 'month,outlet_id,key' });
+  if (error) throw error;
+  const i = S.pl.inputs.findIndex((x) => x.outlet_id === outletId && x.key === key);
+  if (i >= 0) S.pl.inputs[i] = row; else S.pl.inputs.push(row);
+}
+// fields on the current step: <input data-pl="outletId|key|label">
+async function plSaveInputs() {
+  const els = [...document.querySelectorAll('[data-pl]')];
+  for (const el of els) {
+    const [o, key, label] = el.dataset.pl.split('|');
+    if (el.value === '' && plVal(o, key) == null) continue;
+    try { await plPut(o, key, label, el.value === '' ? 0 : num(el.value)); } catch (e) { fail(e); }
+  }
+}
+ACT.plNext = async () => { await plSaveInputs(); S.pl.step = Math.min(PL_STEPS.length - 1, S.pl.step + 1); render(); };
+ACT.plBack = async () => { await plSaveInputs(); S.pl.step = Math.max(0, S.pl.step - 1); render(); };
+ACT.plCount = (el) => openCount(el.dataset.o, el.dataset.d);
+ACT.plOtherAdd = async (el) => {
+  const o = el.dataset.o;
+  openSheet({ type: 'form', title: `Other cost · ${outletById(o)?.name}`, fields: [
+    { key: 'label', label: 'What (rent, electricity, gas, equipment…)', type: 'text', value: '' },
+    { key: 'amt', label: 'Amount for the month (₹)', type: 'number', money: true, value: '' },
+    { key: 'eq', label: 'This is equipment (fryer, utensils…), not a running cost', type: 'check', value: false },
+  ], onSave: async (v) => {
+    if (!v.label) throw new Error('Write what it is');
+    await plPut(o, (v.eq ? 'equip:' : 'other:') + v.label.trim(), v.label.trim(), v.amt || 0);
+  } });
+};
+ACT.plOtherDel = async (el) => {
+  const { error } = await sb.from('pl_inputs').delete().eq('month', S.pl.month).eq('outlet_id', el.dataset.o).eq('key', el.dataset.k);
+  if (error) return fail(error);
+  S.pl.inputs = S.pl.inputs.filter((x) => !(x.outlet_id === el.dataset.o && x.key === el.dataset.k));
+  render();
+};
+
+VIEWS.pl = async () => {
+  const P = S.pl; if (!P) { ACT.openPL(); return ''; }
+  const m = P.month, to = monthEnd(m);
+  await plInputs();
+  const os = plOutlets();
+  const stepper = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${PL_STEPS.map((s, i) => `<button class="btn sm ${i === P.step ? 'teal' : 'ghost'}" style="width:auto" data-act="plStep" data-n="${i}">${i + 1}. ${esc(s)}</button>`).join('')}</div>`;
+  const nav = (nextLabel = 'Next →', skip = false) => `<div class="btnrow">${P.step ? '<button class="btn ghost" data-act="plBack">← Back</button>' : ''}${skip ? '<button class="btn ghost" data-act="plNext">Skip</button>' : ''}<button class="btn teal" data-act="plNext">${nextLabel}</button></div>`;
+  const money = (o, key, label, ph = '0') => `<input class="in money" type="number" inputmode="decimal" step="any" data-pl="${o}|${esc(key)}|${esc(label)}" value="${plVal(o, key) ?? ''}" placeholder="${ph}" style="height:46px">`;
+  let body = '';
+  if (P.step === 0) {
+    body = `<div class="card"><h3>Which month?</h3>
+      <input class="in" type="month" value="${m.slice(0, 7)}" data-change="plMonth" style="height:48px">
+      <div class="small muted" style="margin-top:8px">Do this after the month ends (on the 1st or later), when the closing stock is counted. You can come back to any step; what you type is saved.</div></div>${nav()}`;
+  } else if (P.step === 1) {
+    const { data: last } = await sb.from('cashbook_events').select('received_at').order('received_at', { ascending: false }).limit(1);
+    body = `<div class="card"><h3>Upload the CashBook wallet statement</h3>
+      <div class="small" style="margin-bottom:8px">Download the "Consolidated Company Account Statement" Excel for the whole month from CashBook and upload it. This brings every wallet payment into the outlets' days.</div>
+      <div class="small muted" style="margin-bottom:8px">Last upload: ${last?.[0] ? esc(new Date(last[0].received_at).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' })) : 'never'}</div>
+      <button class="btn teal" data-act="cbImport">Upload CashBook file (Excel)</button>
+      ${S.cbLast ? `<div class="small" style="margin-top:8px">Just uploaded: ${S.cbLast.added} added, ${S.cbLast.matched} matched, ${S.cbLast.seen_before} already there${S.cbLast.to_check ? `, <b>${S.cbLast.to_check} to check</b> in the Wallet tab` : ''}</div>` : ''}</div>${nav('Next →', true)}`;
+  } else if (P.step === 2) {
+    const { data: tr } = await sb.from('stock_transfers').select('*').gte('date', m).lte('date', to).order('date');
+    const sum = (tr || []).reduce((a, x) => a + Number(x.total_value || 0), 0);
+    body = `<div class="card"><h3>Stock sent between outlets</h3>
+      <div class="small" style="margin-bottom:8px">Paste the WhatsApp lists of goods sent (e.g. Kondhwa → Camp). Any date in the month.</div>
+      <div class="list">${(tr || []).map((x) => `<button class="li" data-act="openTransfer" data-id="${x.id}"><div class="grow"><div class="t">${esc(outletById(x.from_outlet)?.name)} → ${esc(outletById(x.to_outlet)?.name)} · ${esc(fmtDate(x.date))}</div><div class="s">${(x.lines || []).length} items${x.unpriced ? ` · <b style="color:var(--short)">${x.unpriced} without price</b>` : ''}</div></div><div class="a">${inr(x.total_value)}</div></button>`).join('') || '<div class="muted small">None this month</div>'}</div>
+      ${tr?.length ? `<div class="row b" style="margin-top:6px"><span>Total moved</span><span>${inr(sum)}</span></div>` : ''}
+      <button class="btn teal" style="margin-top:10px" data-act="newTransfer">📋 Paste a stock-sent list</button></div>
+      <div class="card"><h3>Days before the lists started</h3>
+      <div class="small" style="margin-bottom:6px">If goods moved from Kondhwa to Camp without notes, Camp + Kondhwa purchases up to this day are added together and shared by each outlet's sales. Leave empty if every movement is pasted above.</div>
+      <label class="f">Share purchases by sales up to day (1–31)</label>
+      <input class="in" type="number" inputmode="numeric" data-pl="${os.find(isKon)?.id || os[0]?.id}|pool_until|Pool Camp + Kondhwa purchases up to day" value="${plVal(os.find(isKon)?.id || os[0]?.id, 'pool_until') ?? ''}" placeholder="e.g. 10" style="height:46px;max-width:160px"></div>${nav('Next →', true)}`;
+  } else if (P.step === 3) {
+    const prev = addDays(m, -1);
+    const { data: cs } = await sb.from('stock_counts').select('*').in('count_date', [m, prev, to]);
+    const cnt = (o, d1, d2) => (cs || []).find((c) => c.outlet_id === o.id && (c.count_date === d1 || c.count_date === d2));
+    body = `<div class="card"><h3>Opening and closing stock</h3>
+      <div class="small" style="margin-bottom:8px">Opening = count on ${esc(fmtDate(m))} (or the night before). Closing = count on ${esc(fmtDate(to))}. Open a count to paste the WhatsApp list. No count = zero stock.</div>
+      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Opening</th><th>Closing</th></tr></thead><tbody>
+      ${os.map((o) => { const a = cnt(o, m, prev), b = cnt(o, to, to); const cell = (c, d) => `<button class="btn ghost sm" style="width:auto" data-act="plCount" data-o="${o.id}" data-d="${d}">${c ? `${inr(c.total_value || 0)} · ${esc(c.status)}${c.unpriced ? ` · ${c.unpriced} no price` : ''}` : 'Not counted · open'}</button>`;
+        return `<tr><td>${esc(o.name)}</td><td>${cell(a, a?.count_date || m)}</td><td>${cell(b, to)}</td></tr>`; }).join('')}
+      </tbody></table></div></div>${nav()}`;
+  } else if (P.step === 4) {
+    let rows = [], err = '';
+    const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
+    try { const key = await restokkKey(); if (key && parties.length) rows = await restokkCall('dayclose_invoices', { p_key: key, p_parties: parties, p_from: m, p_to: to }); } catch (e) { err = e.message || String(e); }
+    P.invoices = rows;
+    let syncTxt = '';
+    try { const key = await restokkKey(); if (key) { const t = await restokkCall('dayclose_sync_health', { p_key: key }); syncTxt = `Tally bills in Restockk up to ${t.last_bill ? fmtDate(t.last_bill) : '—'} · last sync ${agoText(t.last_sync)}`; if (t.last_bill && t.last_bill < to) syncTxt += ' — NOT complete for this month yet: sync Tally first.'; } } catch {}
+    body = `<div class="card"><h3>Store bills (Khatri Trading / Classic Food, real companies)</h3>
+      <div class="small muted" style="margin-bottom:6px">${esc(syncTxt)}</div>
+      ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
+      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Tally party</th><th>Bills</th><th>Amount</th></tr></thead><tbody>
+      ${os.map((o) => { const mine = rows.filter((r) => r.party === o.restokk_party); const amt = mine.reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
+        return `<tr><td>${esc(o.name)}</td><td>${esc(o.restokk_party || '— not linked')}</td><td>${mine.length}</td><td>${inr(amt)}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="small muted" style="margin-top:6px">Counted as paid in cash on the bill date. Disposables are billed here by use.</div>
+      <button class="btn ghost sm" style="margin-top:8px;width:auto" data-act="restokkSetup">Change which Tally party belongs to which outlet</button></div>${nav()}`;
+  } else if (P.step === 5) {
+    const q = os.find(isQsr), one = os.find(isOneNo);
+    body = `<div class="card"><h3>Paid from your own wallet (not in DayClose)</h3>
+      ${q ? `<label class="f">Eggs + milk for shakes — QSR only (₹)</label>${money(q.id, 'owner:Eggs and milk', 'Eggs and milk (paid by owner)')}` : ''}
+      ${q || one ? `<label class="f" style="margin-top:10px">Staff ration goods — QSR + 1 No. together (₹)</label>${money((q || one).id, 'ration_total', 'Staff ration (QSR + 1 No.)')}
+      <div class="small muted">Split between QSR and 1 No. by number of staff (days worked from UJRAT).</div>` : ''}
+      <div class="small muted" style="margin-top:10px">Camp / Kondhwa shared items (buns etc. paid by Kondhwa for Camp): enter Camp's share; it moves from Kondhwa to Camp.</div>
+      ${os.find(isCamp) ? `<label class="f">Camp's share of Kondhwa's purchases (₹)</label>${money(os.find(isCamp).id, 'shift_in', 'Camp share of Kondhwa purchases')}` : ''}
+      </div>${nav('Next →', true)}`;
+  } else if (P.step === 6) {
+    const q = os.find(isQsr), kon = os.find(isKon);
+    let konOnline = 0;
+    if (kon) { const { data } = await sb.from('day_summary').select('online').eq('outlet_id', kon.id).gte('date', m).lte('date', to); konOnline = (data || []).reduce((a, d) => a + Number(d.online || 0), 0); }
+    const others = (o) => (P.inputs || []).filter((x) => x.outlet_id === o.id && (x.key.startsWith('other:') || x.key.startsWith('equip:')));
+    body = `${q ? `<div class="card"><h3>5% GST payable at QSR</h3>
+      ${money(q.id, 'gst_payable', 'GST payable (5%)', String(Math.round(konOnline * 0.05)))}
+      <div class="small muted">Leave empty to use 5% of Kondhwa's online receipts this month: ${inr(konOnline)} × 5% = ${inr(Math.round(konOnline * 0.05))}.</div></div>` : ''}
+      <div class="card"><h3>Other costs paid outside DayClose</h3>
+      <div class="small muted" style="margin-bottom:6px">Rent, electricity bill, gas, Petpooja subscription, internet, transport — only if NOT already entered in DayClose. Equipment is shown separately, not as food cost.</div>
+      ${os.map((o) => `<div style="margin:8px 0"><b>${esc(o.name)}</b>
+        ${others(o).map((x) => `<div class="row"><span class="l">${esc(x.label)}${x.key.startsWith('equip:') ? ' (equipment)' : ''}</span><span>${inr(x.amount)} <button class="btn ghost sm" style="width:auto;padding:0 8px" data-act="plOtherDel" data-o="${o.id}" data-k="${esc(x.key)}">✕</button></span></div>`).join('')}
+        <button class="btn ghost sm" style="width:auto" data-act="plOtherAdd" data-o="${o.id}">+ Add cost</button></div>`).join('')}
+      </div>${nav('Next →', true)}`;
+  } else {
+    body = `<div class="card"><h3>Generate the P&L statements</h3>
+      <div class="small" style="margin-bottom:8px">Makes one statement for each outlet for ${esc(monthName(m))}, plus all outlets together. Store & Workshop and Khatri Trading are separate businesses and are not included.</div>
+      <button class="btn teal" data-act="plGenerate">📊 Generate P&L for ${esc(monthName(m))}</button></div>${nav ? `<div class="btnrow"><button class="btn ghost" data-act="plBack">← Back</button></div>` : ''}`;
+  }
+  return `<div class="screen wide">
+    <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">Profit & Loss · ${esc(monthName(m))}</div><div class="t2">Step ${P.step + 1} of ${PL_STEPS.length}: ${esc(PL_STEPS[P.step])}</div></div></div>
+    <div class="body">${stepper}${body}</div></div>`;
+};
+
+// ---------- the calculation ----------
+async function plCompute(m) {
+  const to = monthEnd(m), prev = addDays(m, -1);
+  const os = plOutlets();
+  const [dq, eq, cq, tq, sq, iq] = await Promise.all([
+    sb.from('day_summary').select('*').gte('date', m).lte('date', to).limit(5000),
+    sb.from('entries').select('date,outlet_id,kind,sub,mode,label,amount,category_id').gte('date', m).lte('date', to).limit(50000),
+    sb.from('stock_counts').select('*').in('count_date', [prev, m, to]),
+    sb.from('stock_transfers').select('*').gte('date', m).lte('date', to),
+    sb.from('ujrat_salaries').select('*').eq('month', m),
+    sb.from('pl_inputs').select('*').eq('month', m),
+  ]);
+  for (const x of [dq, eq, cq, tq, sq, iq]) if (x.error) throw x.error;
+  // value the counts again (prices may have changed)
+  for (const c of cq.data) { if (c.status !== 'locked') { const v = await sb.rpc('value_count', { p_count: c.id }); if (!v.error && v.data) Object.assign(c, v.data); } }
+  let inv = [];
+  const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
+  let invNote = '';
+  try { const key = await restokkKey(); if (key && parties.length) inv = await restokkCall('dayclose_invoices', { p_key: key, p_parties: parties, p_from: m, p_to: to }); } catch (e) { invNote = 'Store bills could not be read: ' + (e.message || e); }
+  const inp = (o, k) => Number(iq.data.find((x) => x.outlet_id === o && x.key === k)?.amount || 0);
+  const anyInp = (k) => iq.data.find((x) => x.key === k);
+  const catName = (id) => (S.cats.find((c) => c.id === id)?.name || 'Other');
+  const isPurchase = (e) => e.kind === 'expense' && PL_PURCHASE.includes(catName(e.category_id).trim().toLowerCase());
+
+  // salaries: each person's month salary shared by days worked at each outlet
+  const sal = {}; const salDetail = {};
+  const byStaff = {};
+  for (const r of sq.data) (byStaff[r.staff_name] = byStaff[r.staff_name] || []).push(r);
+  for (const [name, rows] of Object.entries(byStaff)) {
+    const total = rows[0].paid != null ? Number(rows[0].paid) : Number(rows[0].monthly_salary || 0);
+    const md = rows.reduce((a, r) => a + Number(r.days || 0), 0);
+    for (const r of rows) {
+      const o = outletForUjrat(r.outlet); if (!o) continue;
+      const share = md > 0 ? total * Number(r.days || 0) / md : total / rows.length;
+      sal[o.id] = (sal[o.id] || 0) + share;
+      (salDetail[o.id] = salDetail[o.id] || []).push({ name, days: Number(r.days || 0), amount: share, paid: rows[0].paid != null });
+    }
+  }
+  // staff-days for the ration split
+  const staffDays = (o) => (salDetail[o.id] || []).reduce((a, x) => a + (x.days || 0), 0) || (salDetail[o.id] || []).length;
+
+  const res = {};
+  for (const o of os) {
+    const days = dq.data.filter((d) => d.outlet_id === o.id);
+    const ents = eq.data.filter((e) => e.outlet_id === o.id);
+    const salesDays = days.filter((d) => d.petpooja_sales != null);
+    const sales = salesDays.reduce((a, d) => a + Number(d.petpooja_sales), 0);
+    const missingSales = days.filter((d) => d.petpooja_sales == null && Number(d.expected_sales || 0) > 0);
+    const salesEst = missingSales.reduce((a, d) => a + Number(d.expected_sales || 0), 0);
+    const otherIncome = ents.filter((e) => e.kind === 'sale' && e.sub === 'other').reduce((a, e) => a + Number(e.amount), 0);
+    const open = cq.data.find((c) => c.outlet_id === o.id && (c.count_date === m || c.count_date === prev));
+    const close = cq.data.find((c) => c.outlet_id === o.id && c.count_date === to);
+    const myInv = inv.filter((r) => r.party && r.party === o.restokk_party);
+    const storeBills = myInv.reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
+    const localBuy = ents.filter(isPurchase).reduce((a, e) => a + Number(e.amount), 0);
+    const tIn = tq.data.filter((t) => t.to_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
+    const tOut = tq.data.filter((t) => t.from_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
+    const expByCat = {};
+    for (const e of ents.filter((e) => e.kind === 'expense' && !isPurchase(e))) expByCat[catName(e.category_id)] = (expByCat[catName(e.category_id)] || 0) + Number(e.amount);
+    const comp = ents.filter((e) => e.kind === 'adjustment' && e.sub === 'complimentary').reduce((a, e) => a + Number(e.amount), 0);
+    const short = days.filter((d) => Number(d.difference) > 0).reduce((a, d) => a + Number(d.difference), 0);
+    const excess = days.filter((d) => Number(d.difference) < 0).reduce((a, d) => a - Number(d.difference), 0);
+    const others = iq.data.filter((x) => x.outlet_id === o.id && x.key.startsWith('other:')).map((x) => ({ label: x.label, amount: Number(x.amount) }));
+    const equip = iq.data.filter((x) => x.outlet_id === o.id && x.key.startsWith('equip:')).map((x) => ({ label: x.label, amount: Number(x.amount) }));
+    res[o.id] = { o, sales, salesEst, missingSales: missingSales.length, closedDays: days.length, otherIncome, open: Number(open?.total_value || 0), openCount: !!open, openUnpriced: open?.unpriced || 0,
+      close: Number(close?.total_value || 0), closeCount: !!close, closeUnpriced: close?.unpriced || 0, storeBills, storeBillCount: myInv.length, localBuy, tIn, tOut,
+      owner: [], expByCat, comp, short, excess, others, equip, salary: sal[o.id] || 0, salDetail: salDetail[o.id] || [], gst: 0, shift: 0 };
+  }
+  // your own payments
+  const q = os.find(isQsr), one = os.find(isOneNo), camp = os.find(isCamp), kon = os.find(isKon);
+  if (q && res[q.id]) { const eg = inp(q.id, 'owner:Eggs and milk'); if (eg) res[q.id].owner.push({ label: 'Eggs + milk (paid by owner)', amount: eg }); }
+  const ration = q ? inp(q.id, 'ration_total') : one ? inp(one.id, 'ration_total') : 0;
+  if (ration && (q || one)) {
+    const dq_ = q ? staffDays(q) : 0, d1 = one ? staffDays(one) : 0, tot = dq_ + d1 || 1;
+    if (q) res[q.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(dq_ / tot * 100)}%)`, amount: ration * dq_ / tot });
+    if (one) res[one.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(d1 / tot * 100)}%)`, amount: ration * d1 / tot });
+  }
+  // GST payable at QSR (default 5% of Kondhwa's online receipts)
+  if (q) {
+    const g = anyInp('gst_payable') && iq.data.find((x) => x.outlet_id === q.id && x.key === 'gst_payable');
+    const konOnline = kon ? dq.data.filter((d) => d.outlet_id === kon.id).reduce((a, d) => a + Number(d.online || 0), 0) : 0;
+    res[q.id].gst = g && Number(g.amount) ? Number(g.amount) : Math.round(konOnline * 0.05);
+    res[q.id].gstNote = g && Number(g.amount) ? 'as entered' : `5% of Kondhwa online ${inr(konOnline)}`;
+  }
+  // Camp's share of Kondhwa purchases
+  if (camp && kon) { const s = inp(camp.id, 'shift_in'); if (s) { res[camp.id].shift += s; res[kon.id].shift -= s; } }
+  // pooling: Camp + Kondhwa purchases up to day N shared by sales
+  const poolDay = Number(iq.data.find((x) => x.key === 'pool_until')?.amount || 0);
+  if (camp && kon && poolDay > 0) {
+    const until = m.slice(0, 8) + String(Math.min(poolDay, Number(to.slice(8)))).padStart(2, '0');
+    const buy = (o) => eq.data.filter((e) => e.outlet_id === o.id && e.date <= until && isPurchase(e)).reduce((a, e) => a + Number(e.amount), 0)
+      + inv.filter((r) => r.party && r.party === o.restokk_party && r.date <= until).reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
+    const sale = (o) => dq.data.filter((d) => d.outlet_id === o.id && d.date <= until).reduce((a, d) => a + Number(d.petpooja_sales ?? d.expected_sales ?? 0), 0);
+    const pool = buy(camp) + buy(kon), sc = sale(camp), sk = sale(kon);
+    if (sc + sk > 0) {
+      const campShare = pool * sc / (sc + sk);
+      const adj = campShare - buy(camp);
+      res[camp.id].shift += adj; res[kon.id].shift -= adj;
+      res[camp.id].poolNote = res[kon.id].poolNote = `1–${poolDay}: Camp + Kondhwa purchases ${inr(pool)} shared by sales (Camp ${Math.round(sc / (sc + sk) * 100)}%)`;
+    }
+  }
+  // totals
+  for (const r of Object.values(res)) {
+    r.ownerTotal = r.owner.reduce((a, x) => a + x.amount, 0);
+    r.purchases = r.storeBills + r.localBuy + r.ownerTotal + r.tIn - r.tOut + r.shift;
+    r.cogs = r.open + r.purchases - r.close;
+    r.income = r.sales + r.otherIncome;
+    r.gross = r.income - r.cogs;
+    r.expTotal = Object.values(r.expByCat).reduce((a, x) => a + x, 0);
+    r.othersTotal = r.others.reduce((a, x) => a + x.amount, 0);
+    r.net = r.gross - r.expTotal - r.salary - r.gst - r.othersTotal - r.short + r.excess;
+    r.equipTotal = r.equip.reduce((a, x) => a + x.amount, 0);
+  }
+  return { m, to, res, invNote, generated: new Date().toISOString() };
+}
+ACT.plGenerate = async (el) => {
+  el.disabled = true; toast('Working out the P&L…', 8000);
+  try {
+    const R = await plCompute(S.pl.month);
+    await sb.from('pl_reports').upsert(Object.values(R.res).map((r) => ({ month: R.m, outlet_id: r.o.id, data: { ...r, o: { id: r.o.id, name: r.o.name } }, generated_at: R.generated })), { onConflict: 'month,outlet_id' });
+    S.plReport = R;
+    go('plReport');
+  } catch (e) { fail(e); } finally { el.disabled = false; }
+};
+VIEWS.plReport = async () => {
+  const R = S.plReport; if (!R) return VIEWS.pl();
+  const L = (label, v, cls = '') => `<tr class="${cls}"><td>${label}</td><td style="text-align:right;white-space:nowrap">${v == null ? '' : inr(Math.round(v))}</td></tr>`;
+  const sub = (label, v) => L(`<span style="padding-left:14px">${label}</span>`, v, 'muted');
+  const stmt = (r) => {
+    const warn = [];
+    if (!r.openCount && !isQsr(r.o) && !isOneNo(r.o)) warn.push('No opening stock count — taken as zero.');
+    if (!r.closeCount) warn.push('No closing stock count — taken as zero.');
+    if (r.openUnpriced || r.closeUnpriced) warn.push(`${r.openUnpriced + r.closeUnpriced} stock item(s) have no price.`);
+    if (r.missingSales) warn.push(`${r.missingSales} day(s) without Petpooja/Dwell sales (not counted; their entries add up to ${inr(r.salesEst)}).`);
+    if (r.o.restokk_party == null && r.storeBillCount === 0 && (isQsr(r.o) || isOneNo(r.o))) warn.push('Not linked to a Tally party — store bills missing.');
+    const loss = r.net < 0;
+    return `<div class="card pl-stmt" style="page-break-after:always">
+      <div style="text-align:center;margin-bottom:6px"><div style="font-size:18px;font-weight:700">${esc(r.o.name)}</div>
+        <div class="small">Profit & Loss Statement for ${esc(monthName(R.m))}</div></div>
+      ${warn.length ? `<div class="banner b-note small">${warn.map(esc).join('<br>')}</div>` : ''}
+      <table class="pl-table" style="width:100%;border-collapse:collapse">
+        <tr><th style="text-align:left">Particulars</th><th style="text-align:right">₹</th></tr>
+        <tr><td colspan="2"><b>Income</b></td></tr>
+        ${sub(`Sales (${esc(posName(r.o.id))})`, r.sales)}
+        ${r.otherIncome ? sub('Other income (oil / gatta)', r.otherIncome) : ''}
+        ${L('<b>Total income</b>', r.income, 'b')}
+        <tr><td colspan="2" style="padding-top:8px"><b>Cost of goods sold</b></td></tr>
+        ${sub('Opening stock', r.open)}
+        ${sub(`Store bills — Tally (${r.storeBillCount})`, r.storeBills)}
+        ${r.localBuy ? sub('Local purchases (cash / wallet)', r.localBuy) : ''}
+        ${r.owner.map((x) => sub(esc(x.label), x.amount)).join('')}
+        ${r.tIn ? sub('Stock received from other outlet', r.tIn) : ''}
+        ${r.tOut ? sub('Less: stock sent to other outlet', -r.tOut) : ''}
+        ${r.shift ? sub(r.shift > 0 ? 'Share of shared purchases' : 'Less: share given to other outlet', r.shift) : ''}
+        ${sub('Less: closing stock', -r.close)}
+        ${L('<b>Cost of goods sold</b>', r.cogs, 'b')}
+        ${L(`<b>Gross ${r.gross < 0 ? 'loss' : 'profit'}</b> <span class="small muted">(${r.income ? Math.round(r.gross / r.income * 100) : 0}% of income)</span>`, r.gross, 'b')}
+        <tr><td colspan="2" style="padding-top:8px"><b>Expenses</b></td></tr>
+        ${sub(`Staff salaries (${r.salDetail.length})`, r.salary)}
+        ${Object.entries(r.expByCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => sub(esc(k), v)).join('')}
+        ${r.gst ? sub(`GST payable 5% <span class="small">(${esc(r.gstNote || '')})</span>`, r.gst) : ''}
+        ${r.others.map((x) => sub(esc(x.label), x.amount)).join('')}
+        ${r.short ? sub('Cash short', r.short) : ''}
+        ${r.excess ? sub('Less: cash excess', -r.excess) : ''}
+        ${L('<b>Total expenses</b>', r.expTotal + r.salary + r.gst + r.othersTotal + r.short - r.excess, 'b')}
+        <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
+      </table>
+      <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>
+      ${r.salDetail.length ? `<details style="margin-top:6px"><summary class="small">Salary details</summary><div class="small">${r.salDetail.map((x) => `${esc(x.name)}: ${x.days} days · ${inr(Math.round(x.amount))}${x.paid ? '' : ' (monthly rate)'}`).join('<br>')}</div></details>` : ''}
+    </div>`;
+  };
+  const all = Object.values(R.res);
+  const T = (k) => all.reduce((a, r) => a + (r[k] || 0), 0);
+  const totalNet = T('net');
+  const summary = `<div class="card"><h3>All outlets · ${esc(monthName(R.m))}</h3><div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Income</th><th>Cost of goods</th><th>Gross</th><th>Expenses</th><th>Net</th></tr></thead><tbody>
+    ${all.map((r) => `<tr><td>${esc(r.o.name)}</td><td>${inr(Math.round(r.income))}</td><td>${inr(Math.round(r.cogs))}</td><td>${inr(Math.round(r.gross))}</td><td>${inr(Math.round(r.gross - r.net))}</td><td style="color:${r.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${r.net < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(r.net)))}</b></td></tr>`).join('')}
+    <tr><td><b>Total</b></td><td><b>${inr(Math.round(T('income')))}</b></td><td><b>${inr(Math.round(T('cogs')))}</b></td><td><b>${inr(Math.round(T('gross')))}</b></td><td><b>${inr(Math.round(T('gross') - totalNet))}</b></td><td style="color:${totalNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${totalNet < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(totalNet)))}</b></td></tr>
+    </tbody></table></div>${R.invNote ? `<div class="banner b-short small">${esc(R.invNote)}</div>` : ''}</div>`;
+  return `<div class="screen wide">
+    <div class="topbar no-print"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
+      <div class="grow"><div class="t1">P&L · ${esc(monthName(R.m))}</div><div class="t2">Generated ${esc(new Date(R.generated).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' }))}</div></div></div>
+    <div class="body">
+      <div class="btnrow no-print"><button class="btn teal" data-act="plPrint">🖨 Print / save as PDF</button><button class="btn ghost" data-act="plShare">📤 WhatsApp summary</button></div>
+      ${summary}
+      ${all.map(stmt).join('')}
+    </div></div>`;
+};
+ACT.plPrint = () => window.print();
+ACT.plShare = () => {
+  const R = S.plReport; if (!R) return;
+  const lines = [`*P&L · ${monthName(R.m)}*`];
+  for (const r of Object.values(R.res)) lines.push(`${r.o.name}: Sales ${inr(Math.round(r.income))} · ${r.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(r.net)))}`);
+  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0);
+  lines.push(`*Total: ${tot < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(tot)))}*`);
+  window.open('https://wa.me/?text=' + encodeURIComponent(lines.join('\n')), '_blank');
+};
+ACT.openPLSaved = async () => {
+  // re-open the last generated month without recalculating
+  const { data, error } = await sb.from('pl_reports').select('*').order('generated_at', { ascending: false }).limit(20);
+  if (error) return fail(error);
+  if (!data.length) return ACT.openPL();
+  const m = data[0].month;
+  const res = {};
+  for (const x of data.filter((d) => d.month === m)) { const o = outletById(x.outlet_id); if (o) res[o.id] = { ...x.data, o }; }
+  S.plReport = { m, to: monthEnd(m), res, generated: data[0].generated_at };
+  go('plReport');
+};
+
+
 // ---------- WhatsApp stock list → stock count / stock sent between outlets ----------
 async function stockCatalog(outletId) {
   const g = groupOf(outletId);

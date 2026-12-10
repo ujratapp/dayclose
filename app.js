@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2094,6 +2094,11 @@ VIEWS.pl = async () => {
       ${q ? `<label class="f">Eggs + milk for shakes — QSR only (₹)</label>${money(q.id, 'owner:Eggs and milk', 'Eggs and milk (paid by owner)')}` : ''}
       ${q || one ? `<label class="f" style="margin-top:10px">Staff ration goods — QSR + 1 No. together (₹)</label>${money((q || one).id, 'ration_total', 'Staff ration (QSR + 1 No.)')}
       <div class="small muted">Split between QSR and 1 No. by number of staff (days worked from UJRAT).</div>` : ''}
+      <div style="margin-top:14px"><b>Vegetable bill (one parchi for staff + shop)</b>
+        <div class="small muted">Enter the staff-food part you worked out for each outlet. If the vegetable bill is NOT entered in DayClose, also enter the shop (raw material) part.</div></div>
+      ${[q, one].filter(Boolean).map((o) => `<div class="grid2" style="margin-top:6px">
+        <div><label class="f">${esc(o.name)} · staff food part (₹)</label>${money(o.id, 'veg_staff', 'Vegetables — staff food part')}</div>
+        <div><label class="f">${esc(o.name)} · raw material, only if not in DayClose (₹)</label>${money(o.id, 'veg_shop', 'Vegetables — raw material (paid outside DayClose)')}</div></div>`).join('')}
       <div class="small muted" style="margin-top:10px">Camp / Kondhwa shared items (buns etc. paid by Kondhwa for Camp): enter Camp's share; it moves from Kondhwa to Camp.</div>
       ${os.find(isCamp) ? `<label class="f">Camp's share of Kondhwa's purchases (₹)</label>${money(os.find(isCamp).id, 'shift_in', 'Camp share of Kondhwa purchases')}` : ''}
       </div>${nav('Next →', true)}`;
@@ -2199,6 +2204,13 @@ async function plCompute(m) {
     if (q) res[q.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(dq_ / tot * 100)}%)`, amount: ration * dq_ / tot });
     if (one) res[one.id].owner.push({ label: `Staff ration (share by staff: ${Math.round(d1 / tot * 100)}%)`, amount: ration * d1 / tot });
   }
+  // vegetable bill: staff-food part becomes an expense (taken out of food purchases); shop part paid outside DayClose is a purchase
+  for (const o of os) {
+    const r = res[o.id]; if (!r) continue;
+    r.vegStaff = inp(o.id, 'veg_staff');
+    const shop = inp(o.id, 'veg_shop');
+    if (shop) r.owner.push({ label: 'Vegetables — raw material (paid outside DayClose)', amount: shop });
+  }
   // GST payable at QSR (default 5% of Kondhwa's online receipts)
   if (q) {
     const g = anyInp('gst_payable') && iq.data.find((x) => x.outlet_id === q.id && x.key === 'gst_payable');
@@ -2226,13 +2238,14 @@ async function plCompute(m) {
   // totals
   for (const r of Object.values(res)) {
     r.ownerTotal = r.owner.reduce((a, x) => a + x.amount, 0);
-    r.purchases = r.storeBills + r.localBuy + r.ownerTotal + r.tIn - r.tOut + r.shift;
+    r.vegStaff = r.vegStaff || 0;
+    r.purchases = r.storeBills + r.localBuy + r.ownerTotal + r.tIn - r.tOut + r.shift - r.vegStaff;
     r.cogs = r.open + r.purchases - r.close;
     r.income = r.sales + r.otherIncome;
     r.gross = r.income - r.cogs;
     r.expTotal = Object.values(r.expByCat).reduce((a, x) => a + x, 0);
     r.othersTotal = r.others.reduce((a, x) => a + x.amount, 0);
-    r.net = r.gross - r.expTotal - r.salary - r.gst - r.othersTotal - r.short + r.excess;
+    r.net = r.gross - r.expTotal - r.vegStaff - r.salary - r.gst - r.othersTotal - r.short + r.excess;
     r.equipTotal = r.equip.reduce((a, x) => a + x.amount, 0);
   }
   return { m, to, res, invNote, generated: new Date().toISOString() };
@@ -2276,17 +2289,19 @@ VIEWS.plReport = async () => {
         ${r.tIn ? sub('Stock received from other outlet', r.tIn) : ''}
         ${r.tOut ? sub('Less: stock sent to other outlet', -r.tOut) : ''}
         ${r.shift ? sub(r.shift > 0 ? 'Share of shared purchases' : 'Less: share given to other outlet', r.shift) : ''}
+        ${r.vegStaff ? sub('Less: vegetables used as staff food', -r.vegStaff) : ''}
         ${sub('Less: closing stock', -r.close)}
         ${L('<b>Cost of goods sold</b>', r.cogs, 'b')}
         ${L(`<b>Gross ${r.gross < 0 ? 'loss' : 'profit'}</b> <span class="small muted">(${r.income ? Math.round(r.gross / r.income * 100) : 0}% of income)</span>`, r.gross, 'b')}
         <tr><td colspan="2" style="padding-top:8px"><b>Expenses</b></td></tr>
         ${sub(`Staff salaries (${r.salDetail.length})`, r.salary)}
+        ${r.vegStaff ? sub('Staff food — vegetables', r.vegStaff) : ''}
         ${Object.entries(r.expByCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => sub(esc(k), v)).join('')}
         ${r.gst ? sub(`GST payable 5% <span class="small">(${esc(r.gstNote || '')})</span>`, r.gst) : ''}
         ${r.others.map((x) => sub(esc(x.label), x.amount)).join('')}
         ${r.short ? sub('Cash short', r.short) : ''}
         ${r.excess ? sub('Less: cash excess', -r.excess) : ''}
-        ${L('<b>Total expenses</b>', r.expTotal + r.salary + r.gst + r.othersTotal + r.short - r.excess, 'b')}
+        ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.gst + r.othersTotal + r.short - r.excess, 'b')}
         <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
       </table>
       <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>

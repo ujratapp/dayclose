@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.2';
+const APP_VERSION = '1.9.3';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2134,7 +2134,9 @@ VIEWS.pl = async () => {
       </div>${nav('Next →', true)}`;
   } else if (P.step === 6) {
     const others = (o) => (P.inputs || []).filter((x) => x.outlet_id === o.id && (x.key.startsWith('other:') || x.key.startsWith('equip:')));
-    body = `<div class="card"><h3>Other costs paid outside DayClose</h3>
+    const qx = os.find(isQsr);
+    body = `${qx ? `<div class="card"><h3>Taxes — QSR</h3>${money(qx.id, 'tax', 'Taxes')}<div class="small muted">Total taxes for QSR this month, entered by you. Leave empty if none.</div></div>` : ''}
+      <div class="card"><h3>Other costs paid outside DayClose</h3>
       <div class="small muted" style="margin-bottom:6px">Rent, electricity bill, gas, Petpooja subscription, internet, transport — only if NOT already entered in DayClose. Equipment is shown separately, not as food cost.</div>
       ${os.map((o) => `<div style="margin:8px 0"><b>${esc(o.name)}</b>
         ${others(o).map((x) => `<div class="row"><span class="l">${esc(x.label)}${x.key.startsWith('equip:') ? ' (equipment)' : ''}</span><span>${inr(x.amount)} <button class="btn ghost sm" style="width:auto;padding:0 8px" data-act="plOtherDel" data-o="${o.id}" data-k="${esc(x.key)}">✕</button></span></div>`).join('')}
@@ -2171,6 +2173,9 @@ VIEWS.pl = async () => {
       ${fx('store_wages_extra', 'Wages paid outside UJRAT (₹)')}
       ${fx('store_other_exp', 'Other Store expenses (₹)')}
       ${fx('store_equip', 'Equipment bought for the Store (not a running cost) (₹)')}
+      <div class="small" style="margin-top:12px"><b>Taxes (entered by you):</b></div>
+      ${fx('tax_khatri', 'Taxes — Khatri Trading Company (₹)')}
+      ${fx('tax_classic', 'Taxes — Classic Food (₹)')}
       <div class="small muted" style="margin-top:8px">Workshop: ${st?.workshop?.in_use ? `materials bought ${inr(st.workshop.materials_bought)}, products sent ${inr(st.workshop.products_sent)} (from Restockk)` : 'not recorded in Restockk yet — its raw material and labour are inside the Store figures above.'}</div>
       </div>${nav('Next →', true)}`;
   } else if (P.step === 8) {
@@ -2317,7 +2322,8 @@ async function plCompute(m) {
     r.gross = r.income - r.cogs;
     r.expTotal = Object.values(r.expByCat).reduce((a, x) => a + x, 0);
     r.othersTotal = r.others.reduce((a, x) => a + x.amount, 0);
-    r.net = r.gross - r.expTotal - r.vegStaff - r.salary - r.othersTotal - r.short + r.excess;
+    r.tax = Number(iq.data.find((x) => x.outlet_id === r.o.id && x.key === 'tax')?.amount || 0);
+    r.net = r.gross - r.expTotal - r.vegStaff - r.salary - r.tax - r.othersTotal - r.short + r.excess;
     r.equipTotal = r.equip.reduce((a, x) => a + x.amount, 0);
   }
   // ---- Store (Rajasthan): Khatri + Classic + Workshop
@@ -2333,12 +2339,13 @@ async function plCompute(m) {
     open: n0('store_open'), purchase: n0('store_purchase'), close: n0('store_close'),
     salary: stSal.total, salDetail: stSal.detail, freight: n0('store_freight'), rent: n0('store_rent'), power: n0('store_power'),
     wagesExtra: n0('store_wages_extra'), otherExp: n0('store_other_exp'), equip: n0('store_equip'), note: stNote,
+    taxKhatri: n0('tax_khatri'), taxClassic: n0('tax_classic'),
     filled: X.store_purchase != null || X.store_open != null || X.store_close != null,
   };
   store.income = store.salesOwn + store.salesFr + store.otherIncome;
   store.cogs = store.open + store.purchase - store.close;
   store.gross = store.income - store.cogs;
-  store.expTotal = store.salary + store.freight + store.rent + store.power + store.wagesExtra + store.otherExp;
+  store.expTotal = store.salary + store.freight + store.rent + store.power + store.wagesExtra + store.otherExp + store.taxKhatri + store.taxClassic;
   store.net = store.gross - store.expTotal;
   // ---- family: cash at month end + checks
   const outletCash = os.reduce((a, o) => { const last = dq.data.filter((d) => d.outlet_id === o.id).sort((x, y) => y.date.localeCompare(x.date))[0]; return a + Number(last?.closing_cash || 0); }, 0);
@@ -2399,7 +2406,8 @@ VIEWS.plReport = async () => {
         ${r.others.map((x) => sub(esc(x.label), x.amount)).join('')}
         ${r.short ? sub('Cash short', r.short) : ''}
         ${r.excess ? sub('Less: cash excess', -r.excess) : ''}
-        ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.othersTotal + r.short - r.excess, 'b')}
+        ${r.tax ? sub('Taxes', r.tax) : ''}
+        ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.tax + r.othersTotal + r.short - r.excess, 'b')}
         <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
       </table>
       <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>
@@ -2429,7 +2437,7 @@ VIEWS.plReport = async () => {
         ${L(`<b>Gross ${Sx.gross < 0 ? 'loss' : 'profit'}</b>`, Sx.gross, 'b')}
         <tr><td colspan="2" style="padding-top:8px"><b>Expenses</b></td></tr>
         ${sub(`Store & Workshop salaries (${Sx.salDetail.length})`, Sx.salary)}
-        ${Sx.wagesExtra ? sub('Other wages', Sx.wagesExtra) : ''}${Sx.freight ? sub('Freight / transport', Sx.freight) : ''}${Sx.rent ? sub('Rent', Sx.rent) : ''}${Sx.power ? sub('Electricity / gas / water', Sx.power) : ''}${Sx.otherExp ? sub('Other expenses', Sx.otherExp) : ''}
+        ${Sx.wagesExtra ? sub('Other wages', Sx.wagesExtra) : ''}${Sx.freight ? sub('Freight / transport', Sx.freight) : ''}${Sx.rent ? sub('Rent', Sx.rent) : ''}${Sx.power ? sub('Electricity / gas / water', Sx.power) : ''}${Sx.otherExp ? sub('Other expenses', Sx.otherExp) : ''}${Sx.taxKhatri ? sub('Taxes — Khatri Trading', Sx.taxKhatri) : ''}${Sx.taxClassic ? sub('Taxes — Classic Food', Sx.taxClassic) : ''}
         ${L('<b>Total expenses</b>', Sx.expTotal, 'b')}
         <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${Sx.net < 0 ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${Sx.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(Sx.net)))}</b></td></tr>
       </table>

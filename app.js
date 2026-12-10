@@ -2325,13 +2325,13 @@ async function plCompute(m) {
   let X = {}; try { X = JSON.parse(xq.data?.value || '{}'); } catch {}
   let st = null, stNote = '';
   try { const key = await restokkKey(); if (key) st = await restokkCall('dayclose_store_month', { p_key: key, p_from: m, p_to: to, p_own: parties }); } catch (e) { stNote = 'Store sales could not be read: ' + (e.message || e); }
-  const sal = plStoreSalary(sq.data);
+  const stSal = plStoreSalary(sq.data);
   const n0 = (k) => Number(X[k] || 0);
   const store = {
     firms: st?.firms || [], salesOwn: (st?.firms || []).reduce((a, f) => a + Number(f.sales_own || 0), 0),
     salesFr: (st?.firms || []).reduce((a, f) => a + Number(f.sales_franchise || 0), 0), otherIncome: n0('store_other_income'),
     open: n0('store_open'), purchase: n0('store_purchase'), close: n0('store_close'),
-    salary: sal.total, salDetail: sal.detail, freight: n0('store_freight'), rent: n0('store_rent'), power: n0('store_power'),
+    salary: stSal.total, salDetail: stSal.detail, freight: n0('store_freight'), rent: n0('store_rent'), power: n0('store_power'),
     wagesExtra: n0('store_wages_extra'), otherExp: n0('store_other_exp'), equip: n0('store_equip'), note: stNote,
     filled: X.store_purchase != null || X.store_open != null || X.store_close != null,
   };

@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.8.6';
+const APP_VERSION = '1.8.7';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -452,7 +452,12 @@ VIEWS.chat = async (r) => {
       </button>`;
     }
   }
-  if (!admin && monthEndHint(r.date)) bodyHtml += `<button class="banner b-note" style="border:0;text-align:center;font-weight:600" data-act="staffCount">Month-end stock count — tap to count · महीने के आखिर की स्टॉक गिनती</button>`;
+  if (!admin && monthEndHint(r.date)) {
+    const { data: sc } = await sb.from('stock_counts').select('status').eq('outlet_id', r.outletId).eq('count_date', r.date).maybeSingle();
+    bodyHtml += sc && sc.status !== 'draft'
+      ? `<div class="banner b-ok center">Month-end stock count sent ✓ · स्टॉक गिनती भेज दी</div>`
+      : `<button class="banner b-short" style="border:0;text-align:center;font-weight:700;width:100%" data-act="staffCount">📦 Month-end: enter today's CLOSING STOCK — tap to count<br>महीने का आखिरी दिन: आज का बचा हुआ स्टॉक गिनें और भेजें</button>`;
+  }
   if (d.status === 'mismatch' && !admin && Number(d.difference) > 0) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
   if (d.status === 'matched' || d.status === 'locked') bodyHtml += `<div class="banner b-ok center">Day matched ✓ · हिसाब सही है</div>`;
 

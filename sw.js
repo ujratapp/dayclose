@@ -2,7 +2,7 @@
 // App files: the phone's copy first (fast), refreshed in the background on every open.
 // Library from esm.sh: cache first (its URL contains the version).
 // Supabase data is never cached here.
-const CACHE = 'dayclose-v36';
+const CACHE = 'dayclose-v37';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'wrapstick-logo.webp?v=2'];
 
 self.addEventListener('install', (e) => {

@@ -278,3 +278,14 @@ tfoot td{font-weight:700}
 #face-root .fc-actions{width:min(92vw,420px);display:flex;flex-direction:column;gap:8px}
 #face-root .fc-names{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #face-root .fc-names .btn{background:#fff;color:#0E1512}
+
+/* P&L statement */
+.pl-table td, .pl-table th { padding: 4px 2px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.pl-table tr.b td { font-weight: 600; }
+.pl-table tr.muted td:first-child { color: inherit; }
+@media print {
+  .no-print, .bottomnav, .topbar, #toast, #sheet-root { display: none !important; }
+  body, .screen, .body { background: #fff !important; overflow: visible !important; height: auto !important; }
+  .card { box-shadow: none !important; border: 1px solid #ccc; }
+  .pl-stmt { page-break-after: always; }
+}

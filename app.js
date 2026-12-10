@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.8.5';
+const APP_VERSION = '1.8.6';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -78,7 +78,7 @@ const splashDone = new Promise((res) => {
   const el = document.querySelector('#app .splash');
   if (!el) return res();
   el.innerHTML = '<div class="splash-in"><img class="brand" src="wrapstick-logo.webp?v=2" alt="Wrapstick"><div class="title">DayClose</div><div class="line"></div><div class="tag">दिन का हिसाब · Daily cash close</div></div>';
-  setTimeout(() => { el.classList.add('out'); setTimeout(res, 350); }, 2300);
+  setTimeout(() => { el.classList.add('out'); setTimeout(res, 250); }, 600);
 });
 let renderSeq = 0;
 async function render() {
@@ -173,7 +173,12 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'entries', ...f }, queueRefresh)
     .subscribe();
 }
-function queueRefresh() { clearTimeout(rtTimer); rtTimer = setTimeout(() => { if (['chat', 'match', 'home'].includes(S.route.name)) refresh(); }, 400); }
+function queueRefresh() {
+  clearTimeout(rtTimer);
+  // staff see their own chat quickly; the admin home gathers several changes into one reload
+  const wait = S.route.name === 'chat' ? 400 : 2500;
+  rtTimer = setTimeout(() => { if (['chat', 'match', 'home'].includes(S.route.name)) refresh(); }, wait);
+}
 async function notify(body, outletName) {
   toast((outletName ? outletName + ': ' : '') + body, 4000);
   try { navigator.vibrate?.([120, 60, 120]); } catch {}
@@ -1076,7 +1081,7 @@ ACT.signOut = async () => {
   if (!confirm('Logout from this phone? · इस फ़ोन से लॉगआउट करें?')) return;
   if (S.sheet) closeSheet(true);
   await dropPushSub();
-  await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
+  try { localStorage.removeItem(BOOT_KEY); } catch {} await sb.auth.signOut(); S.profile = null; if (chan) sb.removeChannel(chan); go('login', {}, true); };
 
 // ---- staff chat
 ACT.chatDay = async (el) => {
@@ -1676,6 +1681,8 @@ ACT.enableAlerts = async () => {
 ACT.checkUpdate = async () => {
   const reg = await navigator.serviceWorker?.getRegistration();
   if (reg) await reg.update();
+  // forget the phone's copy of the app files so the newest ones load now
+  try { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (new URL(r.url).origin === location.origin) await c.delete(r); } } catch {}
   toast('Updating…'); setTimeout(() => location.reload(), 800);
 };
 
@@ -2304,8 +2311,9 @@ async function houseKeep() {
       await sb.rpc('clear_proofs', { p_ids: chunk.map((x) => x.id) });
     }
   } catch (e) { console.warn('Screenshot clean-up:', e); }
+  const was = S.billSpace && invoiceMb() >= bundleLimit();
   await refreshBillSpace();
-  if (S.route.name === 'home') render();
+  if (S.route.name === 'home' && (S.billSpace && invoiceMb() >= bundleLimit()) !== was) refresh();
 }
 async function freeOldPhotos(per = bundlePeriod()) {
   const keep = keepFrom(per);
@@ -2492,19 +2500,45 @@ ACT.makeBundle = async (el) => {
   } catch (e) { el.disabled = false; st(''); fail(e); }
 };
 
-async function afterLogin() {
-  const { data: { user } } = await sb.auth.getUser();
+const BOOT_KEY = 'dayclose-boot';
+async function afterLogin(sessionUser) {
+  let user = sessionUser;
+  if (!user) { ({ data: { user } } = await sb.auth.getUser()); }
   if (!user) return go('login', {}, true);
   S.user = user;
-  const { data: p, error } = await sb.from('profiles').select('*').eq('user_id', user.id).maybeSingle();
-  if (error) return fail(error);
-  S.profile = p;
+  // Open straight away with what this phone had last time; fresh data follows in the background
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(BOOT_KEY) || 'null'); } catch {}
+  if (cached && cached.uid === user.id && cached.profile && cached.ref) {
+    S.profile = cached.profile;
+    Object.assign(S, cached.ref);
+    if (!['pending'].includes(S.profile.role) && !(S.profile.role === 'staff' && !S.profile.outlet_id)) {
+      startSession();
+      loadBoot(user).then((changed) => { if (changed) refresh(); }).catch(() => {});
+      return;
+    }
+  }
+  try { await loadBoot(user); } catch (e) { return fail(e); }
+  const p = S.profile;
   if (!p || p.role === 'pending' || (p.role === 'staff' && !p.outlet_id)) return go('pending', {}, true);
-  await loadRef();
+  startSession();
+}
+async function loadBoot(user) {
+  const { data: p, error } = await sb.from('profiles').select('*').eq('user_id', user.id).maybeSingle();
+  if (error) throw error;
+  const before = JSON.stringify([S.profile, S.outlets, S.cats, S.items, S.parties, S.settings]);
+  S.profile = p;
+  if (p && p.role !== 'pending') await loadRef();
+  const ref = { outlets: S.outlets, cats: S.cats, items: S.items, parties: S.parties, settings: S.settings };
+  try { localStorage.setItem(BOOT_KEY, JSON.stringify({ uid: user.id, profile: p, ref })); } catch {}
+  return before !== JSON.stringify([S.profile, S.outlets, S.cats, S.items, S.parties, S.settings]);
+}
+function startSession() {
+  const p = S.profile;
   subscribe();
   flushOutbox();
   savePushSub(true);  // keeps this phone's alerts linked to this login
-  if (['owner', 'manager'].includes(p.role)) houseKeep();  // old payment screenshots + storage size
+  if (['owner', 'manager'].includes(p.role)) setTimeout(houseKeep, 15000);  // old payment screenshots + storage size (after the app has opened)
   if (p.role === 'staff') return openChat(p.outlet_id, todayIST(), true);
   go('home', { date: todayIST() }, true);
 }
@@ -2538,7 +2572,7 @@ async function boot() {
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (!session) return go('login', {}, true);
-    await afterLogin();
+    await afterLogin(session.user);
   } catch (e) { fail(e); go('login', {}, true); }
 }
 boot();

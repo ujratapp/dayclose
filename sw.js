@@ -1,8 +1,8 @@
 // DayClose service worker — keeps the app opening fast and always up to date.
-// App files: network first (so every update reaches phones automatically), cache as backup when offline.
+// App files: the phone's copy first (fast), refreshed in the background on every open.
 // Library from esm.sh: cache first (its URL contains the version).
 // Supabase data is never cached here.
-const CACHE = 'dayclose-v35';
+const CACHE = 'dayclose-v36';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'wrapstick-logo.webp?v=2'];
 
 self.addEventListener('install', (e) => {
@@ -17,10 +17,15 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.hostname.endsWith('supabase.co')) return;
   if (url.origin === location.origin) {
+    // Open instantly from the phone's copy, and fetch the newest files in the background
+    // (a new version is used from the next time the app opens).
+    const fresh = fetch(req, { cache: 'no-cache' })
+      .then((res) => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); } return res; });
     e.respondWith(
-      fetch(req, { cache: 'no-cache' })
-        .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); return res; })
-        .catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('index.html')))
+      caches.match(req, { ignoreSearch: req.mode === 'navigate' }).then((hit) => {
+        if (hit) { e.waitUntil(fresh.catch(() => {})); return hit; }
+        return fresh.catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('index.html')));
+      })
     );
     return;
   }

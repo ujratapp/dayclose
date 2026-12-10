@@ -6,7 +6,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 
-const APP_VERSION = '1.8.4';
+const APP_VERSION = '1.8.5';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -251,6 +251,30 @@ function diffText(d) {
   return d > 0 ? inr(d) + ' Short' : inr(-d) + ' Excess';
 }
 const msgClass = (b) => /short/i.test(b) ? 'short' : /excess/i.test(b) ? 'excess' : /matched/i.test(b) ? 'ok' : '';
+
+
+// ---------------------------------------------------------------- WhatsApp day summary
+// Purchase = stock bought; every other paid-out category counts as Expenses.
+const PURCHASE_CATS = ['vegetables', 'grocery', 'dairy & bakery', 'meat & frozen', 'disposables & packaging', 'supplier payment'];
+function dayShareText(d, ents, saleValue) {
+  const catName = (e) => (S.cats.find((c) => c.id === e.category_id)?.name || '').trim().toLowerCase();
+  const isPurchase = (e) => PURCHASE_CATS.includes(catName(e));
+  const sum = (f) => ents.filter(f).reduce((a, e) => a + Number(e.amount || 0), 0);
+  const expenses = sum((e) => e.kind === 'expense' && !isPurchase(e));
+  const purchase = sum((e) => e.kind === 'expense' && isPurchase(e));
+  const comp = sum((e) => e.kind === 'adjustment' && e.sub === 'complimentary');
+  const sale = saleValue === '' || saleValue == null ? null : Number(saleValue);
+  const lines = [`*${d.outlet_name} · ${fmtDate(d.date)}*`];
+  const add = (label, v) => { if (v != null && Number(v) !== 0) lines.push(`${label} - ${inr(v)}`); };
+  add('Expenses', expenses);
+  add('Purchase', purchase);
+  add('Staff complimentary order', comp);
+  add('Cash in hand', d.cash_net);
+  add('Online / PP', d.online);
+  add(`Sale (${posName(d.outlet_id)})`, sale);
+  if (d.difference != null && Number(d.difference) !== 0) lines.push(Number(d.difference) > 0 ? `Short - ${inr(d.difference)}` : `Excess - ${inr(-Number(d.difference))}`);
+  return lines.join('\n');
+}
 
 // =====================================================================
 // VIEWS
@@ -538,7 +562,7 @@ VIEWS.match = async (r) => {
   const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
       <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
       <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : `Cash, online and ${esc(pos)} agree.`}</div></div>`;
-  const wa = `https://wa.me/?text=${encodeURIComponent(`DayClose · ${d.outlet_name} · ${fmtDate(d.date)}\n${diffText(diff)}\n${pos} ${inr(d.petpooja_sales)} · Reported ${inr(d.expected_sales)}`)}`;
+  const wa = `https://wa.me/?text=${encodeURIComponent(dayShareText(d, ents, ppValue))}`;
   const locked = d.status === 'locked';
   return `<div class="screen wide">
     <div class="topbar">
@@ -591,7 +615,7 @@ VIEWS.match = async (r) => {
       ${d.note ? `<div class="banner b-note">Note: ${esc(d.note)}</div>` : ''}
       <div class="btnrow">
         <button class="btn ghost" data-act="openChat" data-outlet="${d.outlet_id}" data-date="${d.date}">Add / edit entries</button>
-        ${diff ? `<a class="btn ghost" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${wa}" target="_blank" rel="noopener">Share on WhatsApp</a>` : ''}
+        <a class="btn ghost" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${wa}" target="_blank" rel="noopener">📤 Share to WhatsApp</a>
         ${locked ? `<button class="btn ghost" data-act="unlock" data-day="${d.id}">Unlock</button>`
                  : (d.petpooja_sales != null ? `<button class="btn" data-act="lock" data-day="${d.id}" data-diff="${diff}">${diff ? 'Accept & lock' : 'Lock day'}</button>` : '')}
       </div>

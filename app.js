@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -440,6 +440,11 @@ VIEWS.chat = async (r) => {
   </div>`;
 
   let bodyHtml = `<div class="sys">Opening cash ${inr(d.opening_cash)} · Wallet balance ${inr(walQ.data ?? 0)}</div>`;
+  if (isAdmin()) {
+    // 🔒 owner's admin-wallet payments for this outlet & day — shown only on the owner's screen
+    const pv = (await privList(r.date)).filter((x) => x.place === r.outletId && x.date === r.date);
+    if (pv.length) bodyHtml += `<div class="privbox"><div class="ph">🔒 Private · only you see this</div>${pv.map((x) => `<button class="privrow" data-act="privEdit" data-id="${esc(x.id)}" data-m="${r.date.slice(0, 8)}01"><span>${esc(x.label)}${x.note ? ` <span class="muted">· ${esc(x.note)}</span>` : ''}</span><b>${inr(x.amount)}</b></button>`).join('')}<div class="small muted">Admin wallet — not in staff's screen or the cash count.</div></div>`;
+  }
   if (!timeline.length) bodyHtml += `<div class="sys" style="background:#fff;color:var(--muted)">Tap a button below to add today's entries<br>नीचे बटन दबाकर आज का हिसाब डालें</div>`;
   for (const x of timeline) {
     if (x.t === 'm') {
@@ -501,6 +506,8 @@ VIEWS.home = async (r) => {
   const attBanner = !att.on ? '' : `${pend ? `<button class="banner b-short" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">⏳ ${pend} punch(es) waiting for your OK — tap to check</button>` : ''}
     ${notIn.length ? `<button class="banner ${attAbsentAfterNoon(date) ? 'b-short' : 'b-note'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 ${attAbsentAfterNoon(date) ? 'Absent today' : 'Not punched in yet'}: ${esc(notIn.map((p) => p.name).join(', '))}</button>` : `<button class="banner b-ok" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 All staff punched in ✓</button>`}`;
   const reviews = data.reduce((a, d) => a + Number(d.review_count || 0), 0);
+  const privDay = isAdmin() ? (await privList(date)).filter((x) => x.date === date) : [];
+  const privLine = (o) => { const l = privDay.filter((x) => x.place === o.id); return l.length ? `<div class="privt">🔒 ${inr(l.reduce((a, x) => a + Number(x.amount || 0), 0))} private${l.length > 1 ? ` (${l.length})` : ''}</div>` : ''; };
   const tiles = outlets.map((o) => {
     const d = byOutlet[o.id];
     let line = '', big = '';
@@ -517,6 +524,7 @@ VIEWS.home = async (r) => {
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
       ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
       ${attLine(o)}
+      ${privLine(o)}
       ${hasLiveSales(o) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
     </button>`;
   }).join('');

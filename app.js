@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.0.3';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -560,6 +560,8 @@ VIEWS.match = async (r) => {
   if (sumQ.error) throw sumQ.error; if (entQ.error) throw entQ.error;
   const d = sumQ.data, ents = entQ.data;
   const [wal, billSet] = await Promise.all([sb.rpc('wallet_balance', { p_outlet: d.outlet_id, p_date: d.date }), billEntrySet(d.outlet_id, d.date)]);
+  const pv = isAdmin() ? (await privList(d.date)).filter((x) => x.place === d.outlet_id && x.date === d.date) : [];
+  const privHtml = pv.length ? `<div class="privbox" style="max-width:none"><div class="ph">🔒 Private · only you see this</div>${pv.map((x) => `<button class="privrow" data-act="privEdit" data-id="${esc(x.id)}" data-m="${d.date.slice(0, 8)}01"><span>${esc(x.label)}${x.note ? ` <span class="muted">· ${esc(x.note)}</span>` : ''}</span><b>${inr(x.amount)}</b></button>`).join('')}<div class="small muted">Admin wallet — not in staff's screen or the cash count.</div></div>` : '';
   const expCats = S.cats.filter((c) => c.kind === 'expense' && c.active);
   const group = (title, list) => !list.length ? '' : `<div class="card"><h3>${esc(title)}</h3><div class="list">${list.map((e) => `
     <div class="li">
@@ -628,6 +630,7 @@ VIEWS.match = async (r) => {
         <div class="row"><span class="l">Wallet balance</span><span>${inr(wal.data ?? 0)}</span></div>
         <div class="row"><span class="l">Wallet spent today</span><span>${inr(d.wallet_expenses)}</span></div>
       </div>
+      ${privHtml}
       ${group('Sales', ents.filter((e) => e.kind === 'sale' && e.sub !== 'other'))}
       ${group('Other income — oil / gatta (not in match)', ents.filter((e) => e.kind === 'sale' && e.sub === 'other'))}
       ${group('Adjustments', ents.filter((e) => e.kind === 'adjustment'))}

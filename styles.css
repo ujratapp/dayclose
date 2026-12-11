@@ -375,3 +375,4 @@ th:first-child,td:first-child{white-space:normal;min-width:110px}
 .pl-row.static{cursor:default}
 .pl-row .l{flex:1;min-width:0}
 .pl-row .v{font-weight:700;white-space:nowrap}
+.pl-wiz .card .btn{width:100% !important;white-space:normal;height:auto;min-height:46px;padding-top:8px;padding-bottom:8px}

@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.4';
+const APP_VERSION = '2.0.5';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -263,7 +263,7 @@ const msgClass = (b) => /short/i.test(b) ? 'short' : /excess/i.test(b) ? 'excess
 // ---------------------------------------------------------------- WhatsApp day summary
 // Purchase = stock bought; every other paid-out category counts as Expenses.
 const PURCHASE_CATS = ['vegetables', 'grocery', 'dairy & bakery', 'meat & frozen', 'disposables & packaging', 'supplier payment'];
-function dayShareText(d, ents, saleValue) {
+function dayShareText(d, ents, saleValue, priv = []) {
   const catName = (e) => (S.cats.find((c) => c.id === e.category_id)?.name || '').trim().toLowerCase();
   const isPurchase = (e) => PURCHASE_CATS.includes(catName(e));
   const sum = (f) => ents.filter(f).reduce((a, e) => a + Number(e.amount || 0), 0);
@@ -274,6 +274,8 @@ function dayShareText(d, ents, saleValue) {
   const lines = [`*${d.outlet_name} · ${fmtDate(d.date)}*`];
   const add = (label, v) => { if (v != null && Number(v) !== 0) lines.push(`${label} - ${inr(v)}`); };
   add('Expenses', expenses);
+  // 🔒 owner's admin-wallet payments (the share is only made by admins)
+  for (const x of priv) lines.push(`Admin wallet 🔒 - ${inr(x.amount)} (${String(x.label).replace(/ \(UJRAT\)$/, '')})`);
   add('Purchase', purchase);
   add('Staff complimentary order', comp);
   add('Cash in hand', d.cash_net);
@@ -587,7 +589,9 @@ VIEWS.match = async (r) => {
   const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
       <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
       <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : `Cash, online and ${esc(pos)} agree.`}</div></div>`;
-  const wa = `https://wa.me/?text=${encodeURIComponent(dayShareText(d, ents, ppValue))}`;
+  const pv = isAdmin() ? (await privList(d.date)).filter((x) => x.place === d.outlet_id && x.date === d.date) : [];
+  const wa = `https://wa.me/?text=${encodeURIComponent(dayShareText(d, ents, ppValue, pv))}`;
+  const privGroup = pv.length ? `<div class="card privbox" style="max-width:none"><div class="ph">🔒 Private · admin wallet (not in match) · only you see this</div>${pv.map((x) => `<button class="privrow" data-act="privEdit" data-id="${esc(x.id)}" data-m="${d.date.slice(0, 8)}01"><span>${esc(x.label)}${x.note ? ` <span class="muted">· ${esc(x.note)}</span>` : ''}</span><b>${inr(x.amount)}</b></button>`).join('')}</div>` : '';
   const locked = d.status === 'locked';
   return `<div class="screen wide">
     <div class="topbar">
@@ -637,6 +641,7 @@ VIEWS.match = async (r) => {
       ${group("Paid from today's cash (in match)", ents.filter((e) => e.kind === 'expense' && e.mode === 'cash'))}
       ${group('Paid from reserve cash (not in match)', ents.filter((e) => e.kind === 'expense' && e.mode === 'reserve'))}
       ${group('Wallet / bank payments (not in match)', ents.filter((e) => e.kind === 'expense' && !['cash', 'reserve'].includes(e.mode)))}
+      ${privGroup}
       ${d.note ? `<div class="banner b-note">Note: ${esc(d.note)}</div>` : ''}
       <div class="btnrow">
         <button class="btn ghost" data-act="openChat" data-outlet="${d.outlet_id}" data-date="${d.date}">Add / edit entries</button>

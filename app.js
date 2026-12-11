@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.3';
+const APP_VERSION = '2.0.4';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -395,7 +395,9 @@ VIEWS.chat = async (r) => {
   const [billSet, att] = await Promise.all([billEntrySet(r.outletId, r.date), attP]);
   const d = sumQ.data;
   const pending = obGet().filter((e) => e.day_id === r.dayId).map((e) => ({ ...e, _pending: true }));
+  const privDay = isAdmin() ? (await privList(r.date)).filter((x) => x.place === r.outletId && x.date === r.date) : [];
   const timeline = [
+    ...privDay.map((p) => ({ t: 'p', at: p.at || (r.date + 'T00:00:00Z'), p })),
     ...entQ.data.map((e) => ({ t: 'e', at: e.created_at, e })),
     ...pending.map((e) => ({ t: 'e', at: e.created_at, e })),
     ...msgQ.data.map((m) => ({ t: 'm', at: m.created_at, m })),
@@ -440,13 +442,17 @@ VIEWS.chat = async (r) => {
   </div>`;
 
   let bodyHtml = `<div class="sys">Opening cash ${inr(d.opening_cash)} · Wallet balance ${inr(walQ.data ?? 0)}</div>`;
-  if (isAdmin()) {
-    // 🔒 owner's admin-wallet payments for this outlet & day — shown only on the owner's screen
-    const pv = (await privList(r.date)).filter((x) => x.place === r.outletId && x.date === r.date);
-    if (pv.length) bodyHtml += `<div class="privbox"><div class="ph">🔒 Private · only you see this</div>${pv.map((x) => `<button class="privrow" data-act="privEdit" data-id="${esc(x.id)}" data-m="${r.date.slice(0, 8)}01"><span>${esc(x.label)}${x.note ? ` <span class="muted">· ${esc(x.note)}</span>` : ''}</span><b>${inr(x.amount)}</b></button>`).join('')}<div class="small muted">Admin wallet — not in staff's screen or the cash count.</div></div>`;
-  }
   if (!timeline.length) bodyHtml += `<div class="sys" style="background:#fff;color:var(--muted)">Tap a button below to add today's entries<br>नीचे बटन दबाकर आज का हिसाब डालें</div>`;
   for (const x of timeline) {
+    if (x.t === 'p') {
+      const p = x.p;
+      bodyHtml += `<button class="bubble expense privbub" data-act="privEdit" data-id="${esc(p.id)}" data-m="${r.date.slice(0, 8)}01">
+        <div class="lb">🔒 ${esc(p.label)}</div>
+        <div class="cat">Private · only you see this${p.note ? ' · ' + esc(p.note) : ''}</div>
+        <div class="ln"><span class="amt">${inr(p.amount)}</span><span class="tag wallet">Admin wallet</span></div>
+      </button>`;
+      continue;
+    }
     if (x.t === 'm') {
       const m = x.m, mine = m.from_user === S.user.id;
       bodyHtml += `<div class="msg ${mine ? 'mine' : msgClass(m.body)}">${esc(m.body)}<div class="time">${esc(timeOf(m.created_at))}</div></div>`;
@@ -506,8 +512,6 @@ VIEWS.home = async (r) => {
   const attBanner = !att.on ? '' : `${pend ? `<button class="banner b-short" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">⏳ ${pend} punch(es) waiting for your OK — tap to check</button>` : ''}
     ${notIn.length ? `<button class="banner ${attAbsentAfterNoon(date) ? 'b-short' : 'b-note'}" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 ${attAbsentAfterNoon(date) ? 'Absent today' : 'Not punched in yet'}: ${esc(notIn.map((p) => p.name).join(', '))}</button>` : `<button class="banner b-ok" style="width:100%;text-align:left;border:0;cursor:pointer" data-act="attOpen" data-date="${date}">👥 All staff punched in ✓</button>`}`;
   const reviews = data.reduce((a, d) => a + Number(d.review_count || 0), 0);
-  const privDay = isAdmin() ? (await privList(date)).filter((x) => x.date === date) : [];
-  const privLine = (o) => { const l = privDay.filter((x) => x.place === o.id); return l.length ? `<div class="privt">🔒 ${inr(l.reduce((a, x) => a + Number(x.amount || 0), 0))} private${l.length > 1 ? ` (${l.length})` : ''}</div>` : ''; };
   const tiles = outlets.map((o) => {
     const d = byOutlet[o.id];
     let line = '', big = '';
@@ -524,7 +528,6 @@ VIEWS.home = async (r) => {
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
       ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
       ${attLine(o)}
-      ${privLine(o)}
       ${hasLiveSales(o) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
     </button>`;
   }).join('');
@@ -560,8 +563,6 @@ VIEWS.match = async (r) => {
   if (sumQ.error) throw sumQ.error; if (entQ.error) throw entQ.error;
   const d = sumQ.data, ents = entQ.data;
   const [wal, billSet] = await Promise.all([sb.rpc('wallet_balance', { p_outlet: d.outlet_id, p_date: d.date }), billEntrySet(d.outlet_id, d.date)]);
-  const pv = isAdmin() ? (await privList(d.date)).filter((x) => x.place === d.outlet_id && x.date === d.date) : [];
-  const privHtml = pv.length ? `<div class="privbox" style="max-width:none"><div class="ph">🔒 Private · only you see this</div>${pv.map((x) => `<button class="privrow" data-act="privEdit" data-id="${esc(x.id)}" data-m="${d.date.slice(0, 8)}01"><span>${esc(x.label)}${x.note ? ` <span class="muted">· ${esc(x.note)}</span>` : ''}</span><b>${inr(x.amount)}</b></button>`).join('')}<div class="small muted">Admin wallet — not in staff's screen or the cash count.</div></div>` : '';
   const expCats = S.cats.filter((c) => c.kind === 'expense' && c.active);
   const group = (title, list) => !list.length ? '' : `<div class="card"><h3>${esc(title)}</h3><div class="list">${list.map((e) => `
     <div class="li">
@@ -630,7 +631,6 @@ VIEWS.match = async (r) => {
         <div class="row"><span class="l">Wallet balance</span><span>${inr(wal.data ?? 0)}</span></div>
         <div class="row"><span class="l">Wallet spent today</span><span>${inr(d.wallet_expenses)}</span></div>
       </div>
-      ${privHtml}
       ${group('Sales', ents.filter((e) => e.kind === 'sale' && e.sub !== 'other'))}
       ${group('Other income — oil / gatta (not in match)', ents.filter((e) => e.kind === 'sale' && e.sub === 'other'))}
       ${group('Adjustments', ents.filter((e) => e.kind === 'adjustment'))}

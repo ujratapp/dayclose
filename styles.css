@@ -382,3 +382,4 @@ th:first-child,td:first-child{white-space:normal;min-width:110px}
 .privbox .ph{font-weight:700;font-size:13px;color:var(--wallet,#5B3FA8);margin-bottom:4px}
 .privrow{display:flex;justify-content:space-between;gap:10px;width:100%;padding:8px 0;border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .privrow:last-of-type{border-bottom:0}
+.bubble.privbub{border:1.5px dashed rgba(91,63,168,.6);background:rgba(91,63,168,.08)}

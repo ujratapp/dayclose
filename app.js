@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.5';
+const APP_VERSION = '1.9.6';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -859,7 +859,7 @@ const BILL_PROBLEM = {
 function billPhotoButtons(label) {
   return `<div class="seg">
     <button data-act="billPick" data-src="billcam">📷 ${label || 'Bill photo · बिल फोटो'}</button>
-    <button data-act="billPick" data-src="billgal">Gallery</button>
+    <button data-act="billPick" data-src="billgal">Gallery / PDF</button>
   </div>
   <input type="file" accept="image/*" capture="environment" id="billcam" class="hidden">
   <input type="file" accept="image/*" id="billgal" class="hidden">`;
@@ -893,14 +893,38 @@ function pagesHtml(pages, pre, err) {
     ${err ? `<div class="banner b-short">${esc(err)}</div>` : `<div class="banner b-note">Is there another page? · क्या बिल का अगला पेज है?<br><span class="small">The total is usually on the last page.</span></div>`}
     <div class="seg">
       <button data-act="billPick" data-src="${pre}cam">＋ Next page · अगला पेज</button>
-      <button data-act="billPick" data-src="${pre}gal">Gallery</button>
+      <button data-act="billPick" data-src="${pre}gal">Gallery / PDF</button>
     </div>
     <button class="btn teal" data-act="${pre === 'scan' ? 'scanRead' : 'billRead'}">✓ Done · हो गया — read ${n} page${n > 1 ? 's' : ''}</button>
     <button class="btn ghost sm" style="align-self:flex-start" data-act="${pre === 'scan' ? 'scanClear' : 'billRemove'}">Start again</button>
   </div>`;
 }
-async function photosToPages(files) {
+// A PDF bill (e.g. emailed / WhatsApp invoice) becomes one picture per page, then is read like photos.
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const isPdf = (f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name || '');
+async function pdfToImages(file) {
+  const pdfjs = await import(PDFJS + 'pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  let doc;
+  try { doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; }
+  catch (e) { throw new Error(/password/i.test(e?.message || '') ? 'This PDF has a password — open it, save without password, try again' : 'Could not open the PDF'); }
   const out = [];
+  for (let i = 1; i <= Math.min(doc.numPages, 10); i++) {
+    const page = await doc.getPage(i);
+    const v0 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(3, 2000 / Math.max(v0.width, v0.height)) });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    out.push(await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92)));
+  }
+  if (doc.numPages > 10) toast('Only the first 10 pages of the PDF are read');
+  return out;
+}
+async function photosToPages(files0) {
+  const out = [];
+  const files = [];
+  for (const f of files0) { if (isPdf(f)) files.push(...(await pdfToImages(f))); else files.push(f); }
   for (const f of files) {
     const { b64 } = await compressImage(f);                  // sharper copy, only for reading the bill
     const { blob } = await compressImage(f, 1280, 0.6);      // smaller copy that is stored (about half the space)
@@ -1176,7 +1200,7 @@ function pickPhotos({ camera = false, multiple = false } = {}) {
   return new Promise((resolve) => {
     document.getElementById('dc-picker')?.remove();
     const inp = document.createElement('input');
-    inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'dc-picker'; inp.style.display = 'none';
+    inp.type = 'file'; inp.accept = camera ? 'image/*' : 'image/*,application/pdf,.pdf'; inp.id = 'dc-picker'; inp.style.display = 'none';
     if (camera) inp.setAttribute('capture', 'environment');
     if (multiple) inp.multiple = true;
     inp.addEventListener('change', () => { S.picking = false; resolve([...(inp.files || [])]); }, { once: true });
@@ -2851,7 +2875,7 @@ VIEWS.scan = async () => {
         <select class="in" id="scan_outlet" data-change="scanOutlet">${outlets.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}${admin ? ' — price list ' + esc(groupLabel(o.price_group || o.code)) : ''}</option>`).join('')}</select>
         <div style="margin-top:10px">${(S.scanPages || []).length ? pagesHtml(S.scanPages, 'scan', null) : `<div class="seg">
           <button data-act="billPick" data-src="scancam">📷 Take photo</button>
-          <button data-act="billPick" data-src="scangal">Choose photos · गैलरी</button>
+          <button data-act="billPick" data-src="scangal">Photos or PDF · गैलरी</button>
         </div>
         <div class="small muted" style="margin-top:8px">One bill at a time. A bill with several pages: add every page, then tap "Done". Flat, bright, whole page in the frame.<br>एक बार में एक बिल। कई पेज हों तो सारे पेज जोड़ें, फिर "हो गया" दबाएँ।</div>`}</div>
       </div>

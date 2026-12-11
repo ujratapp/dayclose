@@ -104,38 +104,49 @@ Deno.serve(async (req) => {
     if (!key) return json({ error: 'Bill reader not set up (GEMINI_API_KEY missing)' }, 500);
     const model = Deno.env.get('GEMINI_MODEL') || 'gemini-flash-lite-latest';
 
-    // 3. Ask Gemini
-    // Free Supabase plan stops a function after ~150 s, so give Gemini 60 s at most
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 60_000);
-    let r: Response;
-    try {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      signal: ctrl.signal,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [
-          ...pages.map((p) => ({ inline_data: { mime_type: p.mime || 'image/jpeg', data: p.image } })),
-          { text: pages.length > 1
-            ? `These ${pages.length} photos are the pages of ONE bill, in order (page 1 first). Read all pages together as one bill: list the item lines from every page once (do not repeat lines that appear on two photos), and take the totals from the page that has them — usually the last page. Judge "usable" for the set: only false if a page needed for items or the total cannot be read.\n\n${PROMPT}`
-            : PROMPT },
-        ] }],
-        // (no temperature: newer Gemini models reject sampling parameters)
-        generationConfig: { response_mime_type: 'application/json', response_schema: SCHEMA },
-      }),
+    // 3. Ask Gemini. When Google says it is busy ("high demand" / overloaded), wait a little and
+    //    try again, then fall back to other Flash models — staff should not have to retry by hand.
+    const models = [...new Set([model, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'])];
+    const reqBody = JSON.stringify({
+      contents: [{ role: 'user', parts: [
+        ...pages.map((p) => ({ inline_data: { mime_type: p.mime || 'image/jpeg', data: p.image } })),
+        { text: pages.length > 1
+          ? `These ${pages.length} photos are the pages of ONE bill, in order (page 1 first). Read all pages together as one bill: list the item lines from every page once (do not repeat lines that appear on two photos), and take the totals from the page that has them — usually the last page. Judge "usable" for the set: only false if a page needed for items or the total cannot be read.\n\n${PROMPT}`
+          : PROMPT },
+      ] }],
+      // (no temperature: newer Gemini models reject sampling parameters)
+      generationConfig: { response_mime_type: 'application/json', response_schema: SCHEMA },
     });
-    } catch (e) {
-      clearTimeout(timer);
-      if ((e as Error)?.name === 'AbortError') return json({ error: 'Bill reader took too long. Try again, or take a closer photo of just the bill.' }, 504);
-      throw e;
+    // Free Supabase plan stops a function after ~150 s: keep the whole job under ~130 s
+    const started = Date.now();
+    const busy = (status: number, msg: string) => status === 429 || status === 500 || status === 503 || status === 504 || /overload|high demand|unavailable|try again later|resource exhausted/i.test(msg);
+    let g: any = null, usedModel = model, lastErr = '';
+    attempts: for (const m of models) {
+      for (let tryNo = 0; tryNo < 2; tryNo++) {
+        const left = 130_000 - (Date.now() - started);
+        if (left < 15_000) break attempts;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.min(60_000, left));
+        let r: Response;
+        try {
+          r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+            signal: ctrl.signal, method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: reqBody,
+          });
+        } catch (e) {
+          clearTimeout(timer);
+          lastErr = (e as Error)?.name === 'AbortError' ? 'Bill reader took too long' : String((e as Error)?.message || e);
+          continue;
+        }
+        clearTimeout(timer);
+        const j = await r.json().catch(() => ({}));
+        if (r.ok) { g = j; usedModel = m; break attempts; }
+        lastErr = j?.error?.message || `Gemini error ${r.status}`;
+        if (r.status === 404 || /not found|not supported/i.test(lastErr)) continue attempts; // model not available: next model
+        if (!busy(r.status, lastErr)) return json({ error: lastErr }, 502);
+        await new Promise((res) => setTimeout(res, tryNo === 0 ? 2500 : 5000));
+      }
     }
-    clearTimeout(timer);
-    const g = await r.json();
-    if (!r.ok) {
-      const msg = g?.error?.message || `Gemini error ${r.status}`;
-      return json({ error: r.status === 429 ? 'Bill reader is busy, try again in a minute' : msg }, 502);
-    }
+    if (!g) return json({ error: 'Bill reader is busy right now (Google). Wait a minute and tap Done again. (' + lastErr.slice(0, 120) + ')' }, 503);
     const text = g?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
     let bill;
     try { bill = JSON.parse(text); } catch { return json({ error: 'Could not read the bill, please retake' }, 502); }
@@ -163,7 +174,7 @@ Deno.serve(async (req) => {
     const addsUp = itemsOk === false || totalOk === false ? false : (itemsOk ?? totalOk);
     if (bill.usable && !items.length && bill.total == null) { bill.usable = false; bill.problem = bill.problem || 'other'; bill.problem_detail = bill.problem_detail || 'No items or total found'; }
 
-    return json({ ...bill, items, items_total: itemsTotal, adds_up: addsUp, model });
+    return json({ ...bill, items, items_total: itemsTotal, adds_up: addsUp, model: usedModel });
   } catch (e) {
     return json({ error: String((e as Error)?.message || e) }, 500);
   }

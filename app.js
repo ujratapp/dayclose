@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.6';
+const APP_VERSION = '1.9.7';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -953,8 +953,19 @@ async function compressImage(file, max = 1600, q = 0.78) {
   const b64 = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
   return { blob, b64 };
 }
-async function invokeReader(pages) {
+async function invokeReader(pages, tryNo = 0) {
   if (!navigator.onLine) throw new Error('offline');
+  try { return await invokeReaderOnce(pages); }
+  catch (e) {
+    // Google "high demand" / busy: wait and try once more by itself
+    if (tryNo < 1 && /busy|high demand|overload|unavailable|try again/i.test(e.message || '')) {
+      await new Promise((r) => setTimeout(r, 6000));
+      return invokeReader(pages, tryNo + 1);
+    }
+    throw e;
+  }
+}
+async function invokeReaderOnce(pages) {
   const { data, error } = await sb.functions.invoke('read-bill', { body: { images: pages.map((p) => ({ image: p.b64, mime: 'image/jpeg' })) } });
   if (error) {
     let msg = error.message;

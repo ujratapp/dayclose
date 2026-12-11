@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.5';
+const APP_VERSION = '2.0.6';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -239,7 +239,7 @@ const MODE_TAG = {
   expense: { cash: 'Today\'s cash · आज का कैश', reserve: 'Reserve cash · पीछे का कैश', wallet: 'Wallet · वॉलेट', online: 'Bank', none: '' },
   sale: { cash: 'Cash in hand', online: 'Online', aggregator: 'Bank next day' },
   other: { cash: 'Other income · cash', online: 'Other income · online' },
-  adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary' },
+  adjustment: { cancel: 'Not paid · कैंसिल', complimentary: 'Complimentary', credit: 'Udhaar · will pay later', credit_paid: 'Udhaar received · उधार मिला' },
 };
 function tagOf(e) {
   if (e.kind === 'expense') return (MODE_TAG.expense[e.mode] || '') + (e.source === 'cashbook' ? ' · CashBook' : '');
@@ -278,6 +278,9 @@ function dayShareText(d, ents, saleValue, priv = []) {
   for (const x of priv) lines.push(`Admin wallet 🔒 - ${inr(x.amount)} (${String(x.label).replace(/ \(UJRAT\)$/, '')})`);
   add('Purchase', purchase);
   add('Staff complimentary order', comp);
+  const cg = ents.filter((e) => e.kind === 'adjustment' && e.sub === 'credit'), cp = ents.filter((e) => e.kind === 'adjustment' && e.sub === 'credit_paid');
+  if (cg.length) lines.push(`Udhaar given - ${inr(cg.reduce((a, e) => a + Number(e.amount), 0))} (${cg.map((e) => creditName(e.label)).join(', ')})`);
+  if (cp.length) lines.push(`Udhaar received - ${inr(cp.reduce((a, e) => a + Number(e.amount), 0))} (${cp.map((e) => creditName(e.label).replace(/^Udhaar received\s*·\s*/, '')).join(', ')})`);
   add('Cash in hand', d.cash_net);
   add('Online / PP', d.online);
   add(`Sale (${posName(d.outlet_id)})`, sale);
@@ -475,6 +478,8 @@ VIEWS.chat = async (r) => {
   }
   if (d.status === 'mismatch' && !admin && Number(d.difference) > 0) bodyHtml += `<div class="banner b-short">${esc(diffText(d.difference))} — add the missing entry, then tap Resend.<br>जो एंट्री छूट गई है वो डालें, फिर Resend दबाएँ।</div>`;
   if (d.status === 'matched' || d.status === 'locked') bodyHtml += `<div class="banner b-ok center">Day matched ✓ · हिसाब सही है</div>`;
+  const cr = await creditsOpen(r.outletId);
+  if (cr.length) bodyHtml += `<button class="banner b-note" style="border:0;width:100%;text-align:center;font-weight:700" data-act="creditList">📒 Udhaar baaki: ${cr.length} · ${inr(cr.reduce((a, c) => a + Number(c.due), 0))}${cr.some((c) => c.days >= 3) ? ' ⏰' : ''} — tap when paid · मिलने पर दबाएँ</button>`;
 
   const bottom = editable ? `
     <div class="chips" aria-label="Sales">${saleChips.map((i) => `<button class="chip ${i.kind === 'sale' ? 'sale' : 'adj'}" data-act="pickItem" data-id="${i.id}">${esc(i.label)}${i.label_hi ? ' · ' + esc(i.label_hi) : ''}</button>`).join('')}</div>
@@ -619,6 +624,8 @@ VIEWS.match = async (r) => {
         <div class="row"><span class="l">+ Ownly / aggregator</span><span>${inr(d.aggregator)}</span></div>
         <div class="row"><span class="l">+ Cancelled bills</span><span>${inr(d.cancelled)}</span></div>
         ${S.settings.comp_in_petpooja ? `<div class="row"><span class="l">+ Complimentary</span><span>${inr(d.complimentary)}</span></div>` : ''}
+        ${Number(d.credit_given) ? `<div class="row"><span class="l">+ Udhaar given (pay later)</span><span>${inr(d.credit_given)}</span></div>` : ''}
+        ${Number(d.credit_received) ? `<div class="row"><span class="l">− Udhaar received (old bills)</span><span>${inr(-Number(d.credit_received))}</span></div>` : ''}
         <div class="hr"></div>
         <div class="row b"><span>${esc(pos)} should show</span><span>${inr(d.expected_sales)}</span></div>
         ${d.petpooja_sales != null ? `<div class="row b"><span>${esc(pos)} shows</span><span>${inr(d.petpooja_sales)}</span></div>` : ''}
@@ -1230,6 +1237,7 @@ ACT.pickItem = (el) => {
   startEntry(it, '');
 };
 function startEntry(it, amount) {
+  if (it.sub === 'credit') return startCredit(it, amount);
   openSheet({
     type: 'entry', itemId: it.id, label: it.label + (it.label_hi ? ' · ' + it.label_hi : ''),
     kind: it.kind, sub: it.sub, catId: it.category_id, partyId: it.party_id,
@@ -1237,6 +1245,57 @@ function startEntry(it, amount) {
     amount: amount || '',
   });
 }
+// ---- Udhaar: customer will pay later
+function startCredit(it, amount) {
+  const r = S.route;
+  openSheet({
+    type: 'form', title: '📒 Udhaar · उधार (pay later)',
+    fields: [
+      { key: 'name', label: 'Customer name · ग्राहक का नाम', type: 'text', value: '' },
+      { key: 'amount', label: 'Amount · रकम (₹)', type: 'number', value: amount || '', money: true },
+      { key: 'phone', label: 'Phone (optional) · फ़ोन', type: 'text', value: '' },
+    ],
+    hint: 'Bill is in Petpooja but money not received yet. Reminder every 3 days until paid. · हर 3 दिन याद दिलाएंगे।',
+    onSave: async (v) => {
+      const name = (v.name || '').trim();
+      if (!name) throw new Error('Write the customer name · नाम लिखें');
+      if (!(num(v.amount) > 0)) throw new Error('Enter amount · रकम डालें');
+      await saveEntry({ day_id: r.dayId, kind: 'adjustment', sub: 'credit', mode: 'none', quick_item_id: it?.id || null,
+        label: 'Udhaar · ' + name, note: (v.phone || '').trim() || null, amount: num(v.amount), source: 'button' });
+    },
+  });
+}
+async function creditsOpen(outletId) {
+  const { data, error } = await sb.from('credits_open').select('*').eq('outlet_id', outletId).order('date');
+  return error ? [] : data;
+}
+const creditName = (l) => String(l || '').replace(/^Udhaar\s*·\s*/, '');
+ACT.creditList = async () => {
+  const r = S.route, list = await creditsOpen(r.outletId);
+  openSheet({ type: 'info', title: '📒 Udhaar baaki · उधार बाकी', body: list.length ? `<div class="list">${list.map((c) => `
+    <div class="li"><div class="grow"><div class="t">${esc(creditName(c.label))}${c.note ? ` <span class="muted small">· ${esc(c.note)}</span>` : ''}</div>
+      <div class="s">${esc(fmtDate(c.date))} · ${c.days} din${Number(c.paid) ? ` · paid ${inr(c.paid)} of ${inr(c.amount)}` : ''}</div></div>
+      <div style="text-align:right"><div class="a">${inr(c.due)}</div><button class="btn teal sm" style="width:auto;margin-top:4px" data-act="creditPay" data-id="${c.id}">Received ✓</button></div></div>`).join('')}</div>`
+    : '<div class="muted">No udhaar pending ✓</div>' });
+};
+ACT.creditPay = async (el) => {
+  const r = S.route, c = (await creditsOpen(r.outletId)).find((x) => x.id === el.dataset.id); if (!c) return toast('Already paid');
+  openSheet({
+    type: 'form', title: 'Udhaar received · ' + creditName(c.label),
+    fields: [
+      { key: 'amount', label: 'Amount received (₹)', type: 'number', value: Number(c.due), money: true },
+      { key: 'mode', label: 'Paid how · कैसे मिला', type: 'select', options: [['cash', 'Cash · कैश (in drawer)'], ['online', 'Online / PP · ऑनलाइन']], value: 'cash' },
+    ],
+    hint: "It goes into today's cash or online count. It is not today's sale, so the match takes it off. · आज की बिक्री नहीं।",
+    onSave: async (v) => {
+      const amt = num(v.amount);
+      if (!(amt > 0)) throw new Error('Enter amount');
+      if (amt > Number(c.due) + 0.01) throw new Error('More than the udhaar (' + inr(c.due) + ')');
+      await saveEntry({ day_id: r.dayId, kind: 'adjustment', sub: 'credit_paid', mode: v.mode === 'online' ? 'online' : 'cash',
+        label: 'Udhaar received · ' + creditName(c.label), ref_id: c.id, amount: amt, source: 'button' });
+    },
+  });
+};
 ACT.newItem = (el, ev, name = '', amount = '') => openSheet({ type: 'entry', isNewItem: true, kind: 'expense', mode: 'cash', name, amount, catId: null });
 ACT.setMode = (el) => { S.sheet.mode = el.dataset.m; renderSheet(); };
 ACT.pickCat = (el) => { S.sheet.catId = el.dataset.id; $('#catchips').innerHTML = catChipsHtml(S.sheet); };

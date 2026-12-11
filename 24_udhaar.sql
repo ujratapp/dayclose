@@ -1,0 +1,6 @@
+-- 24. Udhaar (customer will pay later) — applied 11 Dec 2026 via migration "customer_credit_udhaar"
+--  given:    entries kind 'adjustment', sub 'credit'      → adds to "Petpooja should show"
+--  received: entries kind 'adjustment', sub 'credit_paid' (mode cash/online, ref_id → the credit) → taken off
+--  view credits_open (security_invoker), function credit_remind() + cron 'dayclose-credit-remind' 06:00 UTC
+--  (every 3 days after the udhaar date: message in today's chat → outlet phone, and push to admins)
+--  See the migration in Supabase for the full day_summary definition.

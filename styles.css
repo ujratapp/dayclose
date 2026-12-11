@@ -354,3 +354,16 @@ th:first-child,td:first-child{white-space:normal;min-width:110px}
   .topbar [data-act=signOut]{display:none}
   .topbar .icon-btn{width:40px;height:40px;flex:0 0 auto}
 }
+
+/* ---------- P&L: one step per screen ---------- */
+.pl-wiz{max-width:560px;margin:0 auto;padding-bottom:28px}
+.pl-prog{height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin:4px 0 14px}
+.pl-prog span{display:block;height:100%;background:var(--teal);border-radius:99px;transition:width .25s}
+.pl-title{font-size:22px;font-weight:800;line-height:1.25;margin:0 0 4px}
+.pl-hint{font-size:14px;color:var(--muted);margin-bottom:10px}
+.pl-wiz .card{margin-top:8px}
+.pl-wiz .card .btn{width:100%}
+.pl-nav{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.pl-nav .btn{height:52px;font-size:16px;width:100%}
+.pl-jump{display:flex;align-items:center;gap:8px;justify-content:center;margin-top:18px}
+.pl-jump select{height:36px;border:1px solid var(--line);border-radius:10px;background:var(--card,#fff);padding:0 8px;max-width:240px}

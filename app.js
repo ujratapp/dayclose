@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.7';
+const APP_VERSION = '1.9.8';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2011,13 +2011,36 @@ function outletForUjrat(name) {
   return os.find((o) => o.name.toLowerCase() === n) || null;
 }
 const PL_STEPS = ['Month', 'CashBook', 'Stock sent', 'Stock counts', 'Store bills', 'Your payments', 'Other costs', 'Store (Rajasthan)', 'Family & checks', 'Generate'];
+// One task per screen: s = data step, p = which card of that step
+const PL_PAGES = [
+  { s: 0, p: 0, t: 'Which month?' },
+  { s: 1, p: 0, t: 'Upload the CashBook statement', h: 'Brings every wallet payment of the month into the outlets.' },
+  { s: 2, p: 0, t: 'Stock sent between outlets', h: 'Paste the WhatsApp lists of goods sent, e.g. Kondhwa → Camp.' },
+  { s: 2, p: 1, t: 'Days before the lists started' },
+  { s: 3, p: 0, t: 'Opening and closing stock' },
+  { s: 4, p: 0, t: 'Store bills (Khatri / Classic)', h: 'Check the Tally bills of the month are all there.' },
+  { s: 5, p: 0, t: 'Paid from your own wallet', h: 'Only what is not entered in DayClose.' },
+  { s: 5, p: 1, t: 'Vegetables — staff food part' },
+  { s: 5, p: 2, t: "Camp's share of Kondhwa purchases" },
+  { s: 6, p: 0, t: 'Taxes — QSR' },
+  { s: 6, p: 1, t: 'Other costs paid outside DayClose' },
+  { s: 7, p: 0, t: 'Store: sales and stock' },
+  { s: 7, p: 1, t: 'Store: running costs' },
+  { s: 7, p: 2, t: 'Store: taxes' },
+  { s: 8, p: 0, t: 'Family money' },
+  { s: 8, p: 1, t: 'Cash & bank at month end' },
+  { s: 8, p: 2, t: 'Month-end checks' },
+  { s: 9, p: 0, t: 'All done — make the report', h: 'One statement per outlet, the Store, and the family total.' },
+];
 ACT.openPL = () => {
   const today = todayIST();
   const m = Number(today.slice(8, 10)) <= 15 ? monthOf(addDays(monthOf(today), -1)) : monthOf(today);
-  S.pl = { step: 0, month: m };
+  S.pl = { step: 0, page: 0, month: m };
   go('pl');
 };
-ACT.plStep = async (el) => { if (!S.pl) return; await plSaveInputs(); S.pl.step = Math.max(0, Math.min(PL_STEPS.length - 1, Number(el.dataset.n))); render(); };
+const plGoPage = async (k) => { if (!S.pl) return; await plSaveInputs(); S.pl.page = Math.max(0, Math.min(PL_PAGES.length - 1, k)); render(); window.scrollTo(0, 0); };
+ACT.plStep = (el) => plGoPage(PL_PAGES.findIndex((x) => x.s === Number(el.dataset.n)));
+CHG.plJump = (el) => plGoPage(Number(el.value));
 CHG.plMonth = (el) => { S.pl.month = el.value + '-01'; S.pl.inputs = null; S.pl.extra = null; render(); };
 async function plInputs() {
   const P = S.pl;
@@ -2075,8 +2098,8 @@ async function plSaveInputs() {
     try { await plPut(o, key, label, el.value === '' ? 0 : num(el.value)); } catch (e) { fail(e); }
   }
 }
-ACT.plNext = async () => { await plSaveInputs(); S.pl.step = Math.min(PL_STEPS.length - 1, S.pl.step + 1); render(); };
-ACT.plBack = async () => { await plSaveInputs(); S.pl.step = Math.max(0, S.pl.step - 1); render(); };
+ACT.plNext = () => plGoPage((S.pl?.page || 0) + 1);
+ACT.plBack = () => plGoPage((S.pl?.page || 0) - 1);
 ACT.plCount = (el) => openCount(el.dataset.o, el.dataset.d);
 ACT.plOtherAdd = async (el) => {
   const o = el.dataset.o;
@@ -2101,43 +2124,45 @@ VIEWS.pl = async () => {
   const m = P.month, to = monthEnd(m);
   await plInputs();
   const os = plOutlets();
-  const stepper = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${PL_STEPS.map((s, i) => `<button class="btn sm ${i === P.step ? 'teal' : 'ghost'}" style="width:auto" data-act="plStep" data-n="${i}">${i + 1}. ${esc(s)}</button>`).join('')}</div>`;
-  const nav = (nextLabel = 'Next →', skip = false) => `<div class="btnrow">${P.step ? '<button class="btn ghost" data-act="plBack">← Back</button>' : ''}${skip ? '<button class="btn ghost" data-act="plNext">Skip</button>' : ''}<button class="btn teal" data-act="plNext">${nextLabel}</button></div>`;
+  const pg = PL_PAGES[P.page] || PL_PAGES[0];
+  P.step = pg.s;
+  const nav = () => '';
+  let cards = null;
   const money = (o, key, label, ph = '0') => `<input class="in money" type="number" inputmode="decimal" step="any" data-pl="${o}|${esc(key)}|${esc(label)}" value="${plVal(o, key) ?? ''}" placeholder="${ph}" style="height:46px">`;
   let body = '';
   if (P.step === 0) {
-    body = `<div class="card"><h3>Which month?</h3>
+    body = `<div class="card">
       <input class="in" type="month" value="${m.slice(0, 7)}" data-change="plMonth" style="height:48px">
-      <div class="small muted" style="margin-top:8px">Do this after the month ends (on the 1st or later), when the closing stock is counted. You can come back to any step; what you type is saved.</div></div>${nav()}`;
+      <div class="small muted" style="margin-top:8px">Do this after the month ends (on the 1st or later), when the closing stock is counted. You can come back to any step; what you type is saved.</div></div>`;
   } else if (P.step === 1) {
     const { data: last } = await sb.from('cashbook_events').select('received_at').order('received_at', { ascending: false }).limit(1);
-    body = `<div class="card"><h3>Upload the CashBook wallet statement</h3>
+    body = `<div class="card">
       <div class="small" style="margin-bottom:8px">Download the "Consolidated Company Account Statement" Excel for the whole month from CashBook and upload it. This brings every wallet payment into the outlets' days.</div>
       <div class="small muted" style="margin-bottom:8px">Last upload: ${last?.[0] ? esc(new Date(last[0].received_at).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' })) : 'never'}</div>
       <button class="btn teal" data-act="cbImport">Upload CashBook file (Excel)</button>
-      ${S.cbLast ? `<div class="small" style="margin-top:8px">Just uploaded: ${S.cbLast.added} added, ${S.cbLast.matched} matched, ${S.cbLast.seen_before} already there${S.cbLast.to_check ? `, <b>${S.cbLast.to_check} to check</b> in the Wallet tab` : ''}</div>` : ''}</div>${nav('Next →', true)}`;
+      ${S.cbLast ? `<div class="small" style="margin-top:8px">Just uploaded: ${S.cbLast.added} added, ${S.cbLast.matched} matched, ${S.cbLast.seen_before} already there${S.cbLast.to_check ? `, <b>${S.cbLast.to_check} to check</b> in the Wallet tab` : ''}</div>` : ''}</div>`;
   } else if (P.step === 2) {
     const { data: tr } = await sb.from('stock_transfers').select('*').gte('date', m).lte('date', to).order('date');
     const sum = (tr || []).reduce((a, x) => a + Number(x.total_value || 0), 0);
-    body = `<div class="card"><h3>Stock sent between outlets</h3>
+    cards = [`<div class="card">
       <div class="small" style="margin-bottom:8px">Paste the WhatsApp lists of goods sent (e.g. Kondhwa → Camp). Any date in the month.</div>
       <div class="list">${(tr || []).map((x) => `<button class="li" data-act="openTransfer" data-id="${x.id}"><div class="grow"><div class="t">${esc(outletById(x.from_outlet)?.name)} → ${esc(outletById(x.to_outlet)?.name)} · ${esc(fmtDate(x.date))}</div><div class="s">${(x.lines || []).length} items${x.unpriced ? ` · <b style="color:var(--short)">${x.unpriced} without price</b>` : ''}</div></div><div class="a">${inr(x.total_value)}</div></button>`).join('') || '<div class="muted small">None this month</div>'}</div>
       ${tr?.length ? `<div class="row b" style="margin-top:6px"><span>Total moved</span><span>${inr(sum)}</span></div>` : ''}
-      <button class="btn teal" style="margin-top:10px" data-act="newTransfer">📋 Paste a stock-sent list</button></div>
-      <div class="card"><h3>Days before the lists started</h3>
+      <button class="btn teal" style="margin-top:10px" data-act="newTransfer">📋 Paste a stock-sent list</button></div>`,
+      `<div class="card">
       <div class="small" style="margin-bottom:6px">If goods moved from Kondhwa to Camp without notes, Camp + Kondhwa purchases up to this day are added together and shared by each outlet's sales. Leave empty if every movement is pasted above.</div>
       <label class="f">Share purchases by sales up to day (1–31)</label>
-      <input class="in" type="number" inputmode="numeric" data-pl="${os.find(isKon)?.id || os[0]?.id}|pool_until|Pool Camp + Kondhwa purchases up to day" value="${plVal(os.find(isKon)?.id || os[0]?.id, 'pool_until') ?? ''}" placeholder="e.g. 10" style="height:46px;max-width:160px"></div>${nav('Next →', true)}`;
+      <input class="in" type="number" inputmode="numeric" data-pl="${os.find(isKon)?.id || os[0]?.id}|pool_until|Pool Camp + Kondhwa purchases up to day" value="${plVal(os.find(isKon)?.id || os[0]?.id, 'pool_until') ?? ''}" placeholder="e.g. 10" style="height:46px;max-width:160px"></div>`];
   } else if (P.step === 3) {
     const prev = addDays(m, -1);
     const { data: cs } = await sb.from('stock_counts').select('*').in('count_date', [m, prev, to]);
     const cnt = (o, d1, d2) => (cs || []).find((c) => c.outlet_id === o.id && (c.count_date === d1 || c.count_date === d2));
-    body = `<div class="card"><h3>Opening and closing stock</h3>
+    body = `<div class="card">
       <div class="small" style="margin-bottom:8px">Opening = count on ${esc(fmtDate(m))} (or the night before). Closing = count on ${esc(fmtDate(to))}. Open a count to paste the WhatsApp list. No count = zero stock.</div>
       <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Opening</th><th>Closing</th></tr></thead><tbody>
       ${os.map((o) => { const a = cnt(o, m, prev), b = cnt(o, to, to); const cell = (c, d) => `<button class="btn ghost sm" style="width:auto" data-act="plCount" data-o="${o.id}" data-d="${d}">${c ? `${inr(c.total_value || 0)} · ${esc(c.status)}${c.unpriced ? ` · ${c.unpriced} no price` : ''}` : 'Not counted · open'}</button>`;
         return `<tr><td>${esc(o.name)}</td><td>${cell(a, a?.count_date || m)}</td><td>${cell(b, to)}</td></tr>`; }).join('')}
-      </tbody></table></div></div>${nav()}`;
+      </tbody></table></div></div>`;
   } else if (P.step === 4) {
     let rows = [], err = '';
     const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
@@ -2145,7 +2170,7 @@ VIEWS.pl = async () => {
     P.invoices = rows;
     let syncTxt = '';
     try { const key = await restokkKey(); if (key) { const t = await restokkCall('dayclose_sync_health', { p_key: key }); syncTxt = `Tally bills in Restockk up to ${t.last_bill ? fmtDate(t.last_bill) : '—'} · last sync ${agoText(t.last_sync)}`; if (t.last_bill && t.last_bill < to) syncTxt += ' — NOT complete for this month yet: sync Tally first.'; } } catch {}
-    body = `<div class="card"><h3>Store bills (Khatri Trading / Classic Food, real companies)</h3>
+    body = `<div class="card">
       <div class="small muted" style="margin-bottom:6px">${esc(syncTxt)}</div>
       ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
       <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Tally party</th><th>Bills</th><th>Amount</th></tr></thead><tbody>
@@ -2153,31 +2178,30 @@ VIEWS.pl = async () => {
         return `<tr><td>${esc(o.name)}</td><td>${esc(o.restokk_party || '— not linked')}</td><td>${mine.length}</td><td>${inr(amt)}</td></tr>`; }).join('')}
       </tbody></table></div>
       <div class="small muted" style="margin-top:6px">Counted as paid in cash on the bill date. Disposables are billed here by use.</div>
-      <button class="btn ghost sm" style="margin-top:8px;width:auto" data-act="restokkSetup">Change which Tally party belongs to which outlet</button></div>${nav()}`;
+      <button class="btn ghost sm" style="margin-top:8px;width:auto" data-act="restokkSetup">Change which Tally party belongs to which outlet</button></div>`;
   } else if (P.step === 5) {
     const q = os.find(isQsr), one = os.find(isOneNo);
-    body = `<div class="card"><h3>Paid from your own wallet (not in DayClose)</h3>
+    cards = [`<div class="card">
       ${q ? `<label class="f">Eggs + milk for shakes — QSR only (₹)</label>${money(q.id, 'owner:Eggs and milk', 'Eggs and milk (paid by owner)')}` : ''}
       ${q || one ? `<label class="f" style="margin-top:10px">Staff ration goods — QSR + 1 No. together (₹)</label>${money((q || one).id, 'ration_total', 'Staff ration (QSR + 1 No.)')}
-      <div class="small muted">Split between QSR and 1 No. by number of staff (days worked from UJRAT).</div>` : ''}
-      <div style="margin-top:14px"><b>Vegetable bill (one parchi for staff + shop)</b>
-        <div class="small muted">Enter the staff-food part you worked out for each outlet. If the vegetable bill is NOT entered in DayClose, also enter the shop (raw material) part.</div></div>
+      <div class="small muted">Split between QSR and 1 No. by number of staff (days worked from UJRAT).</div>` : ''}</div>`,
+      `<div class="card"><div class="small muted">Enter the staff-food part you worked out for each outlet. If the vegetable bill is NOT entered in DayClose, also enter the shop (raw material) part.</div>
       ${[q, one].filter(Boolean).map((o) => `<div class="grid2" style="margin-top:6px">
         <div><label class="f">${esc(o.name)} · staff food part (₹)</label>${money(o.id, 'veg_staff', 'Vegetables — staff food part')}</div>
         <div><label class="f">${esc(o.name)} · raw material, only if not in DayClose (₹)</label>${money(o.id, 'veg_shop', 'Vegetables — raw material (paid outside DayClose)')}</div></div>`).join('')}
-      <div class="small muted" style="margin-top:10px">Camp / Kondhwa shared items (buns etc. paid by Kondhwa for Camp): enter Camp's share; it moves from Kondhwa to Camp.</div>
+      </div>`, `<div class="card"><div class="small muted">Camp / Kondhwa shared items (buns etc. paid by Kondhwa for Camp): enter Camp's share; it moves from Kondhwa to Camp.</div>
       ${os.find(isCamp) ? `<label class="f">Camp's share of Kondhwa's purchases (₹)</label>${money(os.find(isCamp).id, 'shift_in', 'Camp share of Kondhwa purchases')}` : ''}
-      </div>${nav('Next →', true)}`;
+      </div>`];
   } else if (P.step === 6) {
     const others = (o) => (P.inputs || []).filter((x) => x.outlet_id === o.id && (x.key.startsWith('other:') || x.key.startsWith('equip:')));
     const qx = os.find(isQsr);
-    body = `${qx ? `<div class="card"><h3>Taxes — QSR</h3>${money(qx.id, 'tax', 'Taxes')}<div class="small muted">Total taxes for QSR this month, entered by you. Leave empty if none.</div></div>` : ''}
-      <div class="card"><h3>Other costs paid outside DayClose</h3>
+    cards = [qx ? `<div class="card">${money(qx.id, 'tax', 'Taxes')}<div class="small muted">Total taxes for QSR this month, entered by you. Leave empty if none.</div></div>` : `<div class="card"><div class="muted">No QSR outlet.</div></div>`,
+      `<div class="card">
       <div class="small muted" style="margin-bottom:6px">Rent, electricity bill, gas, Petpooja subscription, internet, transport — only if NOT already entered in DayClose. Equipment is shown separately, not as food cost.</div>
       ${os.map((o) => `<div style="margin:8px 0"><b>${esc(o.name)}</b>
         ${others(o).map((x) => `<div class="row"><span class="l">${esc(x.label)}${x.key.startsWith('equip:') ? ' (equipment)' : ''}</span><span>${inr(x.amount)} <button class="btn ghost sm" style="width:auto;padding:0 8px" data-act="plOtherDel" data-o="${o.id}" data-k="${esc(x.key)}">✕</button></span></div>`).join('')}
         <button class="btn ghost sm" style="width:auto" data-act="plOtherAdd" data-o="${o.id}">+ Add cost</button></div>`).join('')}
-      </div>${nav('Next →', true)}`;
+      </div>`];
   } else if (P.step === 7) {
     const X = await plExtra();
     let st = null, err = '';
@@ -2190,7 +2214,7 @@ VIEWS.pl = async () => {
     const { data: ss } = await sb.from('ujrat_salaries').select('*').eq('month', m);
     const storeSal = plStoreSalary(ss || []);
     const fx = (k, label, ph = '0') => `<label class="f" style="margin-top:8px">${label}</label><input class="in money" type="number" inputmode="decimal" step="any" data-plx="${k}" value="${X[k] ?? ''}" placeholder="${ph}" style="height:46px">`;
-    body = `<div class="card"><h3>Store — Khatri Trading + Classic Food + Workshop</h3>
+    cards = [`<div class="card">
       ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
       <div class="small" style="margin-bottom:6px"><b>Sales from Tally (real companies), automatic:</b></div>
       <div class="tablewrap"><table><thead><tr><th>Firm</th><th>To own outlets</th><th>To franchisees</th><th>Bills up to</th></tr></thead><tbody>
@@ -2201,50 +2225,64 @@ VIEWS.pl = async () => {
       ${fx('store_open', 'Opening stock of the Store (₹)')}
       ${fx('store_purchase', 'Purchases of the Store this month — goods bought for resale + raw material (₹)')}
       ${fx('store_close', 'Closing stock of the Store (₹)')}
-      ${fx('store_other_income', 'Other income of the Store (₹)')}
-      <div class="small" style="margin-top:12px"><b>Store running costs (only if not already in purchases):</b></div>
+      ${fx('store_other_income', 'Other income of the Store (₹)')}</div>`,
+      `<div class="card"><div class="small muted">Only if not already in the Store's purchases.</div>
       ${fx('store_freight', 'Freight / transport / bus charges (₹)')}
       ${fx('store_rent', 'Rent (₹)')}
       ${fx('store_power', 'Electricity / gas / water (₹)')}
       ${fx('store_wages_extra', 'Wages paid outside UJRAT (₹)')}
       ${fx('store_other_exp', 'Other Store expenses (₹)')}
-      ${fx('store_equip', 'Equipment bought for the Store (not a running cost) (₹)')}
-      <div class="small" style="margin-top:12px"><b>Taxes (entered by you):</b></div>
+      ${fx('store_equip', 'Equipment bought for the Store (not a running cost) (₹)')}</div>`,
+      `<div class="card"><div class="small muted">Entered by you, before the report.</div>
       ${fx('tax_khatri', 'Taxes — Khatri Trading Company (₹)')}
       ${fx('tax_classic', 'Taxes — Classic Food (₹)')}
-      <div class="small muted" style="margin-top:8px">Workshop: ${st?.workshop?.in_use ? `materials bought ${inr(st.workshop.materials_bought)}, products sent ${inr(st.workshop.products_sent)} (from Restockk)` : 'not recorded in Restockk yet — its raw material and labour are inside the Store figures above.'}</div>
-      </div>${nav('Next →', true)}`;
+      <div class="small muted" style="margin-top:8px">Workshop: ${st?.workshop?.in_use ? `materials bought ${inr(st.workshop.materials_bought)}, products sent ${inr(st.workshop.products_sent)} (from Restockk)` : 'not recorded in Restockk yet — its raw material and labour are inside the Store figures.'}</div>
+      </div>`];
   } else if (P.step === 8) {
     const X = await plExtra();
     const fx = (k, label) => `<label class="f" style="margin-top:8px">${label}</label><input class="in money" type="number" inputmode="decimal" step="any" data-plx="${k}" value="${X[k] ?? ''}" placeholder="0" style="height:46px">`;
     const yn = (k, q) => `<div class="li" style="flex-wrap:wrap;gap:6px"><div class="grow t" style="min-width:220px">${q}</div>
       <select class="in" data-plx="${k}" style="width:auto;height:42px"><option value="">—</option><option value="yes" ${X[k] === 'yes' ? 'selected' : ''}>Yes</option><option value="no" ${X[k] === 'no' ? 'selected' : ''}>No</option><option value="partly" ${X[k] === 'partly' ? 'selected' : ''}>Partly</option></select></div>`;
-    body = `<div class="card"><h3>Family money (not a business cost)</h3>
+    cards = [`<div class="card">
       ${fx('drawings', 'Money taken out by the family this month (₹)')}
-      <div class="small muted">Shown separately: it does not reduce any outlet's profit.</div></div>
-      <div class="card"><h3>Cash & bank at month end</h3>
+      <div class="small muted">Shown separately: it does not reduce any outlet's profit.</div></div>`,
+      `<div class="card">
       ${fx('bank_store', 'Store bank accounts — Khatri + Classic (₹)')}
       ${fx('bank_raj', 'QSR + 1 No. bank accounts (₹)')}
       ${fx('bank_pune', 'Camp + Kondhwa bank accounts (₹)')}
       ${fx('cash_other', 'Cash kept outside DayClose (₹)')}
-      <div class="small muted">Outlets' cash in hand and wallets are taken from DayClose automatically.</div></div>
-      <div class="card"><h3>Month-end checks</h3><div class="list">
+      <div class="small muted">Outlets' cash in hand and wallets are taken from DayClose automatically.</div></div>`,
+      `<div class="card"><div class="list">
       ${yn('chk_parchi', 'Vegetable seller gave separate parchis (staff food / each outlet)?')}
       ${yn('chk_tagged', 'Every payment from your own wallet tagged to an outlet or the Store in CashBook?')}
       ${yn('chk_stock', 'Stock counted on the last night at all places (incl. the Store)?')}
       ${yn('chk_staff', 'Every staff member listed in UJRAT at the place they actually work?')}
       ${yn('chk_drawings', 'Family withdrawals kept out of outlet expenses?')}
       ${yn('chk_ca', 'CA cleared the Store ↔ QSR / 1 No. balances with a journal entry (every quarter)?')}
-      </div><div class="small muted" style="margin-top:6px">Any "No" is printed on the report, so you know which figures are less exact.</div></div>${nav('Next →')}`;
+      </div><div class="small muted" style="margin-top:6px">Any "No" is printed on the report, so you know which figures are less exact.</div></div>`];
   } else {
-    body = `<div class="card"><h3>Generate the P&L statements</h3>
+    body = `<div class="card">
       <div class="small" style="margin-bottom:8px">Makes one statement for each outlet and one for the Store for ${esc(monthName(m))}, plus the family total (Store + all outlets) and cash at month end.</div>
-      <button class="btn teal" data-act="plGenerate">📊 Generate P&L for ${esc(monthName(m))}</button></div>${nav ? `<div class="btnrow"><button class="btn ghost" data-act="plBack">← Back</button></div>` : ''}`;
+      <button class="btn teal" data-act="plGenerate" style="height:56px;font-size:17px">📊 Generate full report</button></div>`;
   }
-  return `<div class="screen wide">
+  const card = cards ? (cards[pg.p] || cards[0]) : body;
+  const n = PL_PAGES.length, k = P.page;
+  const last = k === n - 1;
+  return `<div class="screen">
     <div class="topbar"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
-      <div class="grow"><div class="t1">Profit & Loss · ${esc(monthName(m))}</div><div class="t2">Step ${P.step + 1} of ${PL_STEPS.length}: ${esc(PL_STEPS[P.step])}</div></div></div>
-    <div class="body">${stepper}${body}</div></div>`;
+      <div class="grow"><div class="t1">Profit & Loss · ${esc(monthName(m))}</div><div class="t2">Step ${k + 1} of ${n}</div></div></div>
+    <div class="body pl-wiz">
+      <div class="pl-prog"><span style="width:${Math.round(((k + 1) / n) * 100)}%"></span></div>
+      <div class="pl-title">${esc(pg.t)}</div>
+      ${pg.h ? `<div class="pl-hint">${esc(pg.h)}</div>` : ''}
+      ${card}
+      <div class="pl-nav">
+        ${k ? '<button class="btn ghost" data-act="plBack">← Back</button>' : '<span></span>'}
+        ${last ? '<span></span>' : `<button class="btn teal" data-act="plNext">${k === n - 2 ? 'Finish →' : 'Next →'}</button>`}
+      </div>
+      <label class="pl-jump small muted">Go to step
+        <select data-change="plJump">${PL_PAGES.map((x, i) => `<option value="${i}" ${i === k ? 'selected' : ''}>${i + 1}. ${esc(x.t)}</option>`).join('')}</select></label>
+    </div></div>`;
 };
 
 // ---------- the calculation ----------

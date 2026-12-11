@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.9';
+const APP_VERSION = '2.0.0';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -703,6 +703,48 @@ VIEWS.history = async (r) => {
 };
 
 // ---------- WALLET ----------
+// ---------- 🔒 private payments (owner's admin wallet) ----------
+// Kept in admin_settings ("private_pay:YYYY-MM"), which only the owner/admin can read.
+// They never touch an outlet's cash or day close; the month-end P&L counts them.
+const PRIV_KINDS = { expense: 'Expense (cost of that place)', equipment: 'Machine / equipment (not in profit)', advance: 'Salary advance (not a cost — UJRAT counts salary)', family: 'Family use (not a business cost)' };
+const privKey = (d) => 'private_pay:' + String(d).slice(0, 7);
+async function privList(month) {
+  const { data } = await sb.from('admin_settings').select('value').eq('key', privKey(month)).maybeSingle();
+  try { const a = JSON.parse(data?.value || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+async function privSave(month, list) {
+  const { error } = await sb.from('admin_settings').upsert({ key: privKey(month), value: JSON.stringify(list) });
+  if (error) throw error;
+}
+const privPlaceName = (id) => id === 'family' ? 'Family' : (outletById(id)?.name || '—');
+async function privateCardHtml() {
+  if (!isAdmin()) return '';
+  const m = monthOf(todayIST());
+  const list = (await privList(m)).sort((a, b) => (b.date + b.at).localeCompare(a.date + a.at));
+  const tot = list.reduce((a, x) => a + Number(x.amount || 0), 0);
+  return `<div class="card"><h3>🔒 Private payments · ${esc(monthName(m))}</h3>
+    <div class="small muted" style="margin-bottom:8px">Paid from your admin wallet. Only you see these — not in staff screens or day close. Counted in the month-end P&L.</div>
+    <div class="list">${list.map((x) => `<button class="li" data-act="privEdit" data-id="${esc(x.id)}" data-m="${m}"><div class="grow"><div class="t">${esc(x.label)}</div><div class="s">${esc(privPlaceName(x.place))} · ${esc(fmtDate(x.date))} · ${esc((PRIV_KINDS[x.kind] || '').split(' (')[0])}</div></div><div class="a">${inr(x.amount)}</div></button>`).join('') || '<div class="small muted">None this month</div>'}</div>
+    ${list.length ? `<div class="row b" style="margin-top:6px"><span>Total</span><span>${inr(tot)}</span></div>` : ''}
+    <div class="btnrow" style="margin-top:8px"><button class="btn teal" data-act="privAdd">＋ Private payment</button><button class="btn ghost" data-act="privMonth">Other month</button></div></div>`;
+}
+function privForm(x, onSave, onDelete) {
+  const places = [...S.outlets.filter((o) => o.kind === 'outlet' || /store/i.test(o.name)).map((o) => [o.id, o.name]), ['family', 'Family']];
+  openSheet({
+    type: 'form', title: x ? 'Private payment' : '🔒 New private payment',
+    fields: [
+      { key: 'date', label: 'Date', type: 'date', value: x?.date || todayIST() },
+      { key: 'place', label: 'For which place', type: 'select', options: places, value: x?.place || places[0]?.[0] },
+      { key: 'kind', label: 'What kind', type: 'select', options: Object.entries(PRIV_KINDS), value: x?.kind || 'expense' },
+      { key: 'label', label: 'What for (e.g. Raja advance, fryer)', type: 'text', value: x?.label || '' },
+      { key: 'amount', label: 'Amount (₹)', type: 'number', value: x?.amount ?? '', money: true },
+      { key: 'note', label: 'Note (optional)', type: 'text', value: x?.note || '' },
+    ],
+    hint: 'Only you can see this.',
+    onSave,
+    onDelete,
+  });
+}
 VIEWS.wallet = async () => {
   const date = todayIST();
   const outlets = S.outlets.filter((o) => o.kind === 'outlet');
@@ -728,6 +770,7 @@ VIEWS.wallet = async () => {
     <div class="topbar"><div class="grow"><div class="t1" style="font-size:20px;font-weight:700">Wallets</div><div class="t2">Money issued to outlets for payments</div></div></div>
     <div class="body">
       <div class="tiles">${outlets.map((o, i) => `<button class="tile" data-act="topup" data-id="${o.id}"><div class="name">${esc(o.name)}</div><div class="big">${inr(bals[i].data ?? 0)}</div><div class="sub">Tap to issue money · पैसे दें</div></button>`).join('')}</div>
+      ${await privateCardHtml()}
       ${cbCard}
       <div class="card"><h3>Money issued · tap to edit</h3><div class="list">${txq.data.map((t) => `<button class="li" data-act="editWallet" data-id="${t.id}"><div class="grow"><div class="t">${esc(outletById(t.outlet_id)?.name || '')}</div><div class="s">${esc(fmtDate(t.date))}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="a" style="color:${t.amount > 0 ? 'var(--teal-d)' : 'var(--short)'}">${t.amount > 0 ? '+' : ''}${inr(t.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">Nothing yet</div>'}</div></div>
       <div class="card"><h3>Payments from wallets · tap to edit</h3><div class="list">${payq.data.map((e) => `<button class="li" data-act="editEntry" data-id="${e.id}"><div class="grow"><div class="t">${esc(e.label)}</div><div class="s">${esc(outletById(e.outlet_id)?.name || '')} · ${esc(fmtDate(e.date))} · ${esc(catById(e.category_id)?.name || '')}${e.proof_path ? ' · 📎 proof' : ''}${e.source === 'cashbook' ? ' · CashBook' : ''}${e.needs_review ? ' · ⚠ choose category' : ''}</div></div><div class="a">${inr(e.amount)}</div><span class="s">✎</span></button>`).join('') || '<div class="muted small">No wallet payments yet</div>'}</div></div>
@@ -1102,6 +1145,34 @@ const catOpts = (kind) => [['', '—'], ...S.cats.filter((c) => !kind || c.kind 
 // ACTIONS
 // =====================================================================
 const ACT = {};
+ACT.privAdd = () => privForm(null, async (v) => {
+  if (!v.date) throw new Error('Choose the date');
+  if (!(num(v.amount) > 0)) throw new Error('Enter the amount');
+  if (!(v.label || '').trim()) throw new Error('Write what it was for');
+  const m = monthOf(v.date), list = await privList(m);
+  list.push({ id: uid(), date: v.date, place: v.place, kind: v.kind, label: v.label.trim(), amount: num(v.amount), note: v.note || '', at: new Date().toISOString() });
+  await privSave(m, list);
+});
+ACT.privEdit = async (el) => {
+  const m = el.dataset.m, list = await privList(m), x = list.find((y) => y.id === el.dataset.id); if (!x) return;
+  privForm(x, async (v) => {
+    if (!(num(v.amount) > 0)) throw new Error('Enter the amount');
+    const rest = list.filter((y) => y.id !== x.id);
+    const nx = { ...x, date: v.date, place: v.place, kind: v.kind, label: (v.label || '').trim(), amount: num(v.amount), note: v.note || '' };
+    if (monthOf(v.date) === m) { await privSave(m, [...rest, nx]); }
+    else { await privSave(m, rest); const l2 = await privList(monthOf(v.date)); await privSave(monthOf(v.date), [...l2, nx]); }
+  }, async () => {
+    if (!confirm('Delete this private payment?')) throw new Error('Cancelled');
+    await privSave(m, list.filter((y) => y.id !== x.id));
+  });
+};
+ACT.privMonth = async () => {
+  const months = []; let d = monthOf(todayIST());
+  for (let i = 0; i < 12; i++) { months.push(d); d = monthOf(addDays(d, -1)); }
+  const rows = [];
+  for (const mm of months.slice(0, 6)) { const l = await privList(mm); if (l.length) rows.push(`<div class="hr"></div><b>${esc(monthName(mm))}</b>` + l.map((x) => `<button class="li" data-act="privEdit" data-id="${esc(x.id)}" data-m="${mm}"><div class="grow"><div class="t">${esc(x.label)}</div><div class="s">${esc(privPlaceName(x.place))} · ${esc(fmtDate(x.date))}</div></div><div class="a">${inr(x.amount)}</div></button>`).join('')); }
+  openSheet({ type: 'info', title: '🔒 Private payments · last 6 months', body: rows.join('') || '<div class="muted">None</div>' });
+};
 
 ACT.back = () => history.back();
 ACT.nav = (el) => go(el.dataset.to, el.dataset.to === 'home' ? { date: todayIST() } : {}, true);
@@ -2384,6 +2455,14 @@ async function plCompute(m) {
       res[camp.id].poolNote = res[kon.id].poolNote = `1–${poolDay}: Camp + Kondhwa purchases ${inr(pool)} shared by sales (Camp ${Math.round(sc / (sc + sk) * 100)}%)`;
     }
   }
+  // 🔒 private payments from the owner's admin wallet
+  const priv = await privList(m);
+  for (const x of priv) {
+    const r = res[x.place]; if (!r) continue;
+    if (x.kind === 'expense') r.others.push({ label: '🔒 ' + x.label, amount: Number(x.amount || 0) });
+    else if (x.kind === 'equipment') r.equip.push({ label: '🔒 ' + x.label, amount: Number(x.amount || 0) });
+  }
+  const privAdv = priv.filter((x) => x.kind === 'advance').reduce((a, x) => a + Number(x.amount || 0), 0);
   // totals
   for (const r of Object.values(res)) {
     r.ownerTotal = r.owner.reduce((a, x) => a + x.amount, 0);
@@ -2412,18 +2491,21 @@ async function plCompute(m) {
     salary: stSal.total, salDetail: stSal.detail, freight: n0('store_freight'), rent: n0('store_rent'), power: n0('store_power'),
     wagesExtra: n0('store_wages_extra'), otherExp: n0('store_other_exp'), equip: n0('store_equip'), note: stNote,
     taxKhatri: n0('tax_khatri'), taxClassic: n0('tax_classic'),
+    privExp: priv.filter((x) => x.kind === 'expense' && outletById(x.place) && /store/i.test(outletById(x.place).name) && !res[x.place]).reduce((a, x) => a + Number(x.amount || 0), 0),
     filled: X.store_purchase != null || X.store_open != null || X.store_close != null,
   };
   store.income = store.salesOwn + store.salesFr + store.otherIncome;
   store.cogs = store.open + store.purchase - store.close;
   store.gross = store.income - store.cogs;
+  store.otherExp += store.privExp;
+  store.equip += priv.filter((x) => x.kind === 'equipment' && !res[x.place] && x.place !== 'family').reduce((a, x) => a + Number(x.amount || 0), 0);
   store.expTotal = store.salary + store.freight + store.rent + store.power + store.wagesExtra + store.otherExp + store.taxKhatri + store.taxClassic;
   store.net = store.gross - store.expTotal;
   // ---- family: cash at month end + checks
   const outletCash = os.reduce((a, o) => { const last = dq.data.filter((d) => d.outlet_id === o.id).sort((x, y) => y.date.localeCompare(x.date))[0]; return a + Number(last?.closing_cash || 0); }, 0);
   let wallets = 0;
   for (const o of os) { const w = await sb.rpc('wallet_balance', { p_outlet: o.id, p_date: to }); if (!w.error) wallets += Number(w.data || 0); }
-  const family = { drawings: n0('drawings'), bankStore: n0('bank_store'), bankRaj: n0('bank_raj'), bankPune: n0('bank_pune'), cashOther: n0('cash_other'), outletCash, wallets,
+  const family = { drawings: n0('drawings') + priv.filter((x) => x.kind === 'family').reduce((a, x) => a + Number(x.amount || 0), 0), privAdvances: privAdv, bankStore: n0('bank_store'), bankRaj: n0('bank_raj'), bankPune: n0('bank_pune'), cashOther: n0('cash_other'), outletCash, wallets,
     checks: ['chk_parchi', 'chk_tagged', 'chk_stock', 'chk_staff', 'chk_drawings', 'chk_ca'].map((k) => [k, X[k] || ''] ) };
   return { m, to, res, store, family, invNote, generated: new Date().toISOString() };
 }
@@ -2526,6 +2608,7 @@ VIEWS.plReport = async () => {
         ${F.drawings ? L('Taken out by the family (not a cost)', F.drawings) : ''}
         ${F.drawings ? L('<b>Left in the business</b>', famNet - F.drawings, 'b') : ''}
       </table>
+      ${F.privAdvances ? `<div class="small muted" style="margin-top:6px">🔒 Salary advances paid privately: ${inr(F.privAdvances)} — not counted again (UJRAT counts the salaries).</div>` : ''}
       <div style="margin-top:10px"><b>Cash & bank at month end</b></div>
       <table class="pl-table" style="width:100%;border-collapse:collapse">
         ${L('Outlets: cash in hand (DayClose)', F.outletCash)}${L('Outlets: wallets (DayClose)', F.wallets)}

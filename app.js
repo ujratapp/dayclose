@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '1.9.8';
+const APP_VERSION = '1.9.9';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2159,10 +2159,10 @@ VIEWS.pl = async () => {
     const cnt = (o, d1, d2) => (cs || []).find((c) => c.outlet_id === o.id && (c.count_date === d1 || c.count_date === d2));
     body = `<div class="card">
       <div class="small" style="margin-bottom:8px">Opening = count on ${esc(fmtDate(m))} (or the night before). Closing = count on ${esc(fmtDate(to))}. Open a count to paste the WhatsApp list. No count = zero stock.</div>
-      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Opening</th><th>Closing</th></tr></thead><tbody>
-      ${os.map((o) => { const a = cnt(o, m, prev), b = cnt(o, to, to); const cell = (c, d) => `<button class="btn ghost sm" style="width:auto" data-act="plCount" data-o="${o.id}" data-d="${d}">${c ? `${inr(c.total_value || 0)} · ${esc(c.status)}${c.unpriced ? ` · ${c.unpriced} no price` : ''}` : 'Not counted · open'}</button>`;
-        return `<tr><td>${esc(o.name)}</td><td>${cell(a, a?.count_date || m)}</td><td>${cell(b, to)}</td></tr>`; }).join('')}
-      </tbody></table></div></div>`;
+      ${os.map((o) => { const a = cnt(o, m, prev), b = cnt(o, to, to);
+        const cell = (lbl, c, d) => `<button class="pl-row" data-act="plCount" data-o="${o.id}" data-d="${d}"><span class="l">${lbl}</span><span class="v ${c ? '' : 'muted'}">${c ? `${inr(c.total_value || 0)}${c.unpriced ? ` · ${c.unpriced} no price` : ''}` : 'Not counted ›'}</span></button>`;
+        return `<div class="pl-group"><div class="pl-gname">${esc(o.name)}</div>${cell('Opening ' + fmtDate(a?.count_date || m), a, a?.count_date || m)}${cell('Closing ' + fmtDate(to), b, to)}</div>`; }).join('')}
+      </div>`;
   } else if (P.step === 4) {
     let rows = [], err = '';
     const parties = [...new Set(os.map((o) => o.restokk_party).filter(Boolean))];
@@ -2173,10 +2173,8 @@ VIEWS.pl = async () => {
     body = `<div class="card">
       <div class="small muted" style="margin-bottom:6px">${esc(syncTxt)}</div>
       ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
-      <div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Tally party</th><th>Bills</th><th>Amount</th></tr></thead><tbody>
       ${os.map((o) => { const mine = rows.filter((r) => r.party === o.restokk_party); const amt = mine.reduce((a, r) => a + Number(r.debit || 0) - Number(r.credit || 0), 0);
-        return `<tr><td>${esc(o.name)}</td><td>${esc(o.restokk_party || '— not linked')}</td><td>${mine.length}</td><td>${inr(amt)}</td></tr>`; }).join('')}
-      </tbody></table></div>
+        return `<div class="pl-row static"><span class="l">${esc(o.name)}<span class="small muted" style="display:block">${esc(o.restokk_party || 'not linked to Tally')} · ${mine.length} bills</span></span><span class="v">${inr(amt)}</span></div>`; }).join('')}
       <div class="small muted" style="margin-top:6px">Counted as paid in cash on the bill date. Disposables are billed here by use.</div>
       <button class="btn ghost sm" style="margin-top:8px;width:auto" data-act="restokkSetup">Change which Tally party belongs to which outlet</button></div>`;
   } else if (P.step === 5) {
@@ -2217,9 +2215,9 @@ VIEWS.pl = async () => {
     cards = [`<div class="card">
       ${err ? `<div class="banner b-short">${esc(err)}</div>` : ''}
       <div class="small" style="margin-bottom:6px"><b>Sales from Tally (real companies), automatic:</b></div>
-      <div class="tablewrap"><table><thead><tr><th>Firm</th><th>To own outlets</th><th>To franchisees</th><th>Bills up to</th></tr></thead><tbody>
-      ${(st?.firms || []).map((f) => `<tr><td>${esc(f.firm)}</td><td>${inr(f.sales_own)}</td><td>${inr(f.sales_franchise)}</td><td>${f.last_bill ? esc(fmtDate(f.last_bill)) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No data</td></tr>'}
-      </tbody></table></div>
+      ${(st?.firms || []).map((f) => `<div class="pl-group"><div class="pl-gname">${esc(f.firm)} <span class="small muted">bills up to ${f.last_bill ? esc(fmtDate(f.last_bill)) : '—'}</span></div>
+        <div class="pl-row static"><span class="l">To own outlets</span><span class="v">${inr(f.sales_own)}</span></div>
+        <div class="pl-row static"><span class="l">To franchisees</span><span class="v">${inr(f.sales_franchise)}</span></div></div>`).join('') || '<div class="muted small">No data</div>'}
       <div class="small muted">Store staff salaries from UJRAT (Store & Workshop): <b>${inr(Math.round(storeSal.total))}</b> (${storeSal.count} staff).</div>
       <div class="small" style="margin-top:12px"><b>From the Tally books / your CA, for the whole Store:</b></div>
       ${fx('store_open', 'Opening stock of the Store (₹)')}

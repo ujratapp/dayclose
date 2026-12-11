@@ -367,3 +367,11 @@ th:first-child,td:first-child{white-space:normal;min-width:110px}
 .pl-nav .btn{height:52px;font-size:16px;width:100%}
 .pl-jump{display:flex;align-items:center;gap:8px;justify-content:center;margin-top:18px}
 .pl-jump select{height:36px;border:1px solid var(--line);border-radius:10px;background:var(--card,#fff);padding:0 8px;max-width:240px}
+.pl-wiz{overflow-x:hidden}
+.pl-wiz .card{overflow-wrap:anywhere}
+.pl-group{margin:10px 0 4px}
+.pl-gname{font-weight:700;margin-bottom:4px}
+.pl-row{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;min-height:48px;padding:8px 12px;margin:4px 0;border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.pl-row.static{cursor:default}
+.pl-row .l{flex:1;min-width:0}
+.pl-row .v{font-weight:700;white-space:nowrap}

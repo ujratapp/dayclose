@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2412,7 +2412,10 @@ async function plCompute(m) {
     const tIn = tq.data.filter((t) => t.to_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
     const tOut = tq.data.filter((t) => t.from_outlet === o.id).reduce((a, t) => a + Number(t.total_value || 0), 0);
     const expByCat = {};
-    for (const e of ents.filter((e) => e.kind === 'expense' && !isPurchase(e))) expByCat[catName(e.category_id)] = (expByCat[catName(e.category_id)] || 0) + Number(e.amount);
+    // salary / advance paid from the outlet's cash or wallet: UJRAT already counts the salary, so not again here
+    const isSalaryPay = (e) => /staff salary/i.test(catName(e.category_id)) || /sel+ery|salary|advance/i.test(e.label || '');
+    const salPaidHere = ents.filter((e) => e.kind === 'expense' && isSalaryPay(e)).reduce((a, e) => a + Number(e.amount), 0);
+    for (const e of ents.filter((e) => e.kind === 'expense' && !isPurchase(e) && !isSalaryPay(e))) expByCat[catName(e.category_id)] = (expByCat[catName(e.category_id)] || 0) + Number(e.amount);
     const comp = ents.filter((e) => e.kind === 'adjustment' && e.sub === 'complimentary').reduce((a, e) => a + Number(e.amount), 0);
     const short = days.filter((d) => Number(d.difference) > 0).reduce((a, d) => a + Number(d.difference), 0);
     const excess = days.filter((d) => Number(d.difference) < 0).reduce((a, d) => a - Number(d.difference), 0);
@@ -2420,7 +2423,7 @@ async function plCompute(m) {
     const equip = iq.data.filter((x) => x.outlet_id === o.id && x.key.startsWith('equip:')).map((x) => ({ label: x.label, amount: Number(x.amount) }));
     res[o.id] = { o, sales, salesEst, missingSales: missingSales.length, closedDays: days.length, otherIncome, open: Number(open?.total_value || 0), openCount: !!open, openUnpriced: open?.unpriced || 0,
       close: Number(close?.total_value || 0), closeCount: !!close, closeUnpriced: close?.unpriced || 0, storeBills, storeBillCount: myInv.length, localBuy, tIn, tOut,
-      owner: [], expByCat, comp, short, excess, others, equip, salary: sal[o.id] || 0, salDetail: salDetail[o.id] || [], gst: 0, shift: 0 };
+      owner: [], expByCat, salPaidHere, comp, short, excess, others, equip, salary: sal[o.id] || 0, salDetail: salDetail[o.id] || [], gst: 0, shift: 0 };
   }
   // your own payments
   const q = os.find(isQsr), one = os.find(isOneNo), camp = os.find(isCamp), kon = os.find(isKon);
@@ -2564,7 +2567,7 @@ VIEWS.plReport = async () => {
         ${L('<b>Total expenses</b>', r.expTotal + r.vegStaff + r.salary + r.tax + r.othersTotal + r.short - r.excess, 'b')}
         <tr style="border-top:2px solid currentColor"><td style="padding-top:6px;font-size:17px"><b>Net ${loss ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;font-size:17px;padding-top:6px;color:${loss ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(r.net)))}</b></td></tr>
       </table>
-      <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}Store bills counted as paid in cash on the bill date.</div>
+      <div class="small muted" style="margin-top:8px">${r.comp ? `Staff food (complimentary) at menu value: ${inr(r.comp)} — already inside cost of goods.<br>` : ''}${r.equipTotal ? `Equipment bought (not in profit): ${r.equip.map((x) => esc(x.label) + ' ' + inr(x.amount)).join(', ')}<br>` : ''}${r.poolNote ? esc(r.poolNote) + '<br>' : ''}${r.salPaidHere ? `Salary / advances paid from this outlet's cash or wallet: ${inr(r.salPaidHere)} — not counted again (the salary line above is from UJRAT).<br>` : ''}Store bills counted as paid in cash on the bill date.</div>
       ${r.salDetail.length ? `<details style="margin-top:6px"><summary class="small">Salary details</summary><div class="small">${r.salDetail.map((x) => `${esc(x.name)}: ${x.days} days · ${inr(Math.round(x.amount))}${x.paid ? '' : ' (monthly rate)'}`).join('<br>')}</div></details>` : ''}
     </div>`;
   };

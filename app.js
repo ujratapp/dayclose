@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.6';
+const APP_VERSION = '2.0.7';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -2579,20 +2579,23 @@ async function plCompute(m) {
   store.equip += priv.filter((x) => x.kind === 'equipment' && !res[x.place] && x.place !== 'family').reduce((a, x) => a + Number(x.amount || 0), 0);
   store.expTotal = store.salary + store.freight + store.rent + store.power + store.wagesExtra + store.otherExp + store.taxKhatri + store.taxClassic;
   store.net = store.gross - store.expTotal;
+  // ---- common expense: payments to local suppliers (kirana, eggs, milk & paneer) of QSR + 1 No. (Restockk, owner only)
+  let common = { total: 0, suppliers: [], note: '' };
+  try { const key = await restokkKey(); if (key) { const c = await restokkCall('dayclose_local_payments', { p_key: key, p_from: m, p_to: to }); common = { total: Number(c?.total || 0), suppliers: c?.suppliers || [], note: '' }; } } catch (e) { common.note = 'Local supplier payments could not be read: ' + (e.message || e); }
   // ---- family: cash at month end + checks
   const outletCash = os.reduce((a, o) => { const last = dq.data.filter((d) => d.outlet_id === o.id).sort((x, y) => y.date.localeCompare(x.date))[0]; return a + Number(last?.closing_cash || 0); }, 0);
   let wallets = 0;
   for (const o of os) { const w = await sb.rpc('wallet_balance', { p_outlet: o.id, p_date: to }); if (!w.error) wallets += Number(w.data || 0); }
   const family = { drawings: n0('drawings') + priv.filter((x) => x.kind === 'family').reduce((a, x) => a + Number(x.amount || 0), 0), privAdvances: privAdv, bankStore: n0('bank_store'), bankRaj: n0('bank_raj'), bankPune: n0('bank_pune'), cashOther: n0('cash_other'), outletCash, wallets,
     checks: ['chk_parchi', 'chk_tagged', 'chk_stock', 'chk_staff', 'chk_drawings', 'chk_ca'].map((k) => [k, X[k] || ''] ) };
-  return { m, to, res, store, family, invNote, generated: new Date().toISOString() };
+  return { m, to, res, store, family, common, invNote, generated: new Date().toISOString() };
 }
 ACT.plGenerate = async (el) => {
   el.disabled = true; toast('Working out the P&L…', 8000);
   try {
     const R = await plCompute(S.pl.month);
     await sb.from('pl_reports').upsert(Object.values(R.res).map((r) => ({ month: R.m, outlet_id: r.o.id, data: { ...r, o: { id: r.o.id, name: r.o.name } }, generated_at: R.generated })), { onConflict: 'month,outlet_id' });
-    await sb.from('admin_settings').upsert({ key: 'pl_report_extra:' + R.m, value: JSON.stringify({ store: R.store, family: R.family }) });
+    await sb.from('admin_settings').upsert({ key: 'pl_report_extra:' + R.m, value: JSON.stringify({ store: R.store, family: R.family, common: R.common }) });
     S.plReport = R;
     go('plReport');
   } catch (e) { fail(e); } finally { el.disabled = false; }
@@ -2676,11 +2679,15 @@ VIEWS.plReport = async () => {
       <div class="small muted" style="margin-top:8px">Sales to own outlets are the same bills the outlets count as purchases, so in the family total they cancel out.${Sx.equip ? ` Equipment bought (not in profit): ${inr(Sx.equip)}.` : ''}</div>
       ${Sx.salDetail.length ? `<details style="margin-top:6px"><summary class="small">Salary details</summary><div class="small">${Sx.salDetail.map((x) => `${esc(x.name)}: ${x.days} days · ${inr(Math.round(x.amount))}${x.paid ? '' : ' (monthly rate)'}`).join('<br>')}</div></details>` : ''}
     </div>`;
-  const famNet = totalNet + (Sx ? Sx.net : 0);
+  const C = R.common || { total: 0, suppliers: [] };
+  const commonExp = Number(C.total || 0);
+  const netAfter = totalNet - commonExp;
+  const famNet = netAfter + (Sx ? Sx.net : 0);
   const cashTotal = F ? F.bankStore + F.bankRaj + F.bankPune + F.cashOther + F.outletCash + F.wallets : 0;
   const familyCard = !F ? '' : `<div class="card"><h3>Family total · ${esc(monthName(R.m))}</h3>
       <table class="pl-table" style="width:100%;border-collapse:collapse">
         ${all.map((r) => L(esc(r.o.name), r.net)).join('')}
+        ${commonExp ? L('Common expense — local suppliers (QSR + 1 No.)', -commonExp) : ''}
         ${Sx ? L('Store (Khatri + Classic + Workshop)', Sx.net) : ''}
         <tr style="border-top:2px solid currentColor"><td><b>Family ${famNet < 0 ? 'LOSS' : 'PROFIT'}</b></td><td style="text-align:right;color:${famNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${inr(Math.round(Math.abs(famNet)))}</b></td></tr>
         ${F.drawings ? L('Taken out by the family (not a cost)', F.drawings) : ''}
@@ -2699,7 +2706,9 @@ VIEWS.plReport = async () => {
   const summary = `<div class="card"><h3>All outlets · ${esc(monthName(R.m))}</h3><div class="tablewrap"><table><thead><tr><th>Outlet</th><th>Income</th><th>Cost of goods</th><th>Gross</th><th>Expenses</th><th>Net</th></tr></thead><tbody>
     ${all.map((r) => `<tr><td>${esc(r.o.name)}</td><td>${inr(Math.round(r.income))}</td><td>${inr(Math.round(r.cogs))}</td><td>${inr(Math.round(r.gross))}</td><td>${inr(Math.round(r.gross - r.net))}</td><td style="color:${r.net < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${r.net < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(r.net)))}</b></td></tr>`).join('')}
     <tr><td><b>Total</b></td><td><b>${inr(Math.round(T('income')))}</b></td><td><b>${inr(Math.round(T('cogs')))}</b></td><td><b>${inr(Math.round(T('gross')))}</b></td><td><b>${inr(Math.round(T('gross') - totalNet))}</b></td><td style="color:${totalNet < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${totalNet < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(totalNet)))}</b></td></tr>
-    </tbody></table></div>${R.invNote ? `<div class="banner b-short small">${esc(R.invNote)}</div>` : ''}</div>`;
+    ${commonExp ? `<tr><td colspan="5">Common expense — local suppliers, shop goods + staff food (QSR + 1 No.)${(C.suppliers || []).length ? `<div class="small muted">${C.suppliers.map((x) => esc(x.supplier) + ' ' + inr(Math.round(Number(x.amount)))).join(' · ')}</div>` : ''}</td><td style="color:var(--short)">− ${inr(Math.round(commonExp))}</td></tr>
+    <tr><td colspan="5"><b>Net profit — all outlets</b></td><td style="color:${netAfter < 0 ? 'var(--short)' : 'var(--teal-d)'}"><b>${netAfter < 0 ? 'Loss ' : ''}${inr(Math.round(Math.abs(netAfter)))}</b></td></tr>` : ''}
+    </tbody></table></div>${C.note ? `<div class="banner b-short small">${esc(C.note)}</div>` : ''}${R.invNote ? `<div class="banner b-short small">${esc(R.invNote)}</div>` : ''}</div>`;
   return `<div class="screen wide">
     <div class="topbar no-print"><button class="icon-btn" aria-label="Back" data-act="back">${ICON.back}</button>
       <div class="grow"><div class="t1">P&L · ${esc(monthName(R.m))}</div><div class="t2">Generated ${esc(new Date(R.generated).toLocaleString('en-IN', { timeZone: CONFIG.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' }))}</div></div></div>
@@ -2716,8 +2725,10 @@ ACT.plShare = () => {
   const R = S.plReport; if (!R) return;
   const lines = [`*P&L · ${monthName(R.m)}*`];
   for (const r of Object.values(R.res)) lines.push(`${r.o.name}: Sales ${inr(Math.round(r.income))} · ${r.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(r.net)))}`);
+  const ce = Number(R.common?.total || 0);
+  if (ce) lines.push(`Common expense (local suppliers, QSR + 1 No.): − ${inr(Math.round(ce))}`);
   if (R.store) lines.push(`Store: Sales ${inr(Math.round(R.store.income))} · ${R.store.net < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(R.store.net)))}`);
-  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0) + (R.store ? R.store.net : 0);
+  const tot = Object.values(R.res).reduce((a, r) => a + r.net, 0) - ce + (R.store ? R.store.net : 0);
   lines.push(`*Family total: ${tot < 0 ? 'LOSS' : 'Profit'} ${inr(Math.round(Math.abs(tot)))}*`);
   window.open('https://wa.me/?text=' + encodeURIComponent(lines.join('\n')), '_blank');
 };
@@ -2731,7 +2742,7 @@ ACT.openPLSaved = async () => {
   for (const x of data.filter((d) => d.month === m)) { const o = outletById(x.outlet_id); if (o) res[o.id] = { ...x.data, o }; }
   const ex = await sb.from('admin_settings').select('value').eq('key', 'pl_report_extra:' + m).maybeSingle();
   let extra = {}; try { extra = JSON.parse(ex.data?.value || '{}'); } catch {}
-  S.plReport = { m, to: monthEnd(m), res, store: extra.store, family: extra.family, generated: data[0].generated_at };
+  S.plReport = { m, to: monthEnd(m), res, store: extra.store, family: extra.family, common: extra.common, generated: data[0].generated_at };
   go('plReport');
 };
 

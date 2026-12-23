@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.7';
+const APP_VERSION = '2.0.8';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -57,7 +57,26 @@ const S = {
   sheet: null, draft: '', recording: false, dirty: false,
 };
 const outletById = (id) => S.outlets.find((o) => o.id === id);
-const posName = (id) => outletById(id)?.pos_name || 'Petpooja';
+// Wrapstick (1 No.) bills in Dwell from 24 Dec 2026 (was Petpooja). Dwell's outlet "Wrapstick" = 1 No.;
+// every other Dwell counter is QSR's.
+const DWELL_FROM = { QSR: '2000-01-01', WRAPSTICK: '2026-12-24' };
+const usesDwell = (o, date) => {
+  if (!o) return false;
+  const from = DWELL_FROM[String(o.code || '').toUpperCase()];
+  return (o.pos_name || '') === 'Dwell' || (from != null && (date || todayIST()) >= from);
+};
+const posName = (id, date) => (usesDwell(outletById(id), date) ? 'Dwell' : (outletById(id)?.pos_name || 'Petpooja'));
+const isWsCounter = (name) => String(name || '').trim().toLowerCase() === 'wrapstick';
+/// this outlet's share of a Dwell day (QSR = all counters except "Wrapstick"; Wrapstick = that one)
+function dwellPart(o, w) {
+  if (!w || w.error) return w;
+  const ws = String(o?.code || '').toUpperCase() === 'WRAPSTICK';
+  const cs = Array.isArray(w.counters) ? w.counters : [];
+  if (!cs.length) return ws ? { ...w, total: 0, bills: 0, counters: [] } : w;
+  const mine = cs.filter((c) => isWsCounter(c.name) === ws);
+  return { ...w, total: Math.round(mine.reduce((a, c) => a + Number(c.total || 0), 0) * 100) / 100,
+    bills: mine.reduce((a, c) => a + Number(c.bills || 0), 0), counters: mine };
+}
 const catById = (id) => S.cats.find((c) => c.id === id);
 
 // ---------------------------------------------------------------- navigation
@@ -283,7 +302,7 @@ function dayShareText(d, ents, saleValue, priv = []) {
   if (cp.length) lines.push(`Udhaar received - ${inr(cp.reduce((a, e) => a + Number(e.amount), 0))} (${cp.map((e) => creditName(e.label).replace(/^Udhaar received\s*·\s*/, '')).join(', ')})`);
   add('Cash in hand', d.cash_net);
   add('Online / PP', d.online);
-  add(`Sale (${posName(d.outlet_id)})`, sale);
+  add(`Sale (${posName(d.outlet_id, d.date)})`, sale);
   if (d.difference != null && Number(d.difference) !== 0) lines.push(Number(d.difference) > 0 ? `Short - ${inr(d.difference)}` : `Excess - ${inr(-Number(d.difference))}`);
   return lines.join('\n');
 }
@@ -535,7 +554,7 @@ VIEWS.home = async (r) => {
       ${big ? `<div class="big" style="color:${col}">${esc(big)}</div>` : `<div class="sub">${esc(line)}</div>`}
       ${d?.status === 'submitted' ? `<div class="sub" style="color:var(--note-t,#5C4700);font-weight:600">Enter ${esc(posName(o.id))} sales</div>` : ''}
       ${attLine(o)}
-      ${hasLiveSales(o) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
+      ${hasLiveSales(o, date) ? `<div class="live" id="live-${o.id}">${liveHtml(o, date)}</div>` : ''}
     </button>`;
   }).join('');
   setTimeout(() => loadLiveSales(date), 0);
@@ -581,8 +600,8 @@ VIEWS.match = async (r) => {
       <div class="a">${inr(e.amount)}</div>
     </div>`).join('')}</div></div>`;
   // QSR bills in Dwell POS: its sales come from Dwell automatically
-  const isDwell = outletById(d.outlet_id)?.code === 'QSR';
-  const dw = isDwell && d.status !== 'locked' ? await dwellFor(d.date) : null;
+  const isDwell = usesDwell(outletById(d.outlet_id), d.date);
+  const dw = isDwell && d.status !== 'locked' ? dwellPart(outletById(d.outlet_id), await dwellFor(d.date)) : null;
   const ppValue = d.petpooja_sales ?? (dw && dw.total != null ? dw.total : '');
   const dwLine = !dw ? '' : dw.error
     ? `<div class="small" style="color:#b42318;margin-top:8px">Dwell: ${esc(dw.error)} <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Try again</button></div>`
@@ -590,7 +609,7 @@ VIEWS.match = async (r) => {
         ${d.petpooja_sales != null && Number(d.petpooja_sales) !== Number(dw.total) ? ` · <b style="color:#b42318">different from the matched figure</b>` : ''}
         <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Refresh</button></div>`;
   const diff = d.difference;
-  const pos = posName(d.outlet_id);
+  const pos = posName(d.outlet_id, d.date);
   const res = d.petpooja_sales == null ? '' : `<div class="result ${diff > 0 ? 'r-short' : diff < 0 ? 'r-excess' : 'r-ok'}">
       <div class="k">RESULT</div><div class="v">${esc(diffText(diff))}</div>
       <div class="small">${diff > 0 ? 'Cash missing or an expense not entered.' : diff < 0 ? 'Unbilled sale or a wrong entry.' : `Cash, online and ${esc(pos)} agree.`}</div></div>`;
@@ -1567,9 +1586,9 @@ async function dwellFor(date, fresh = false) {
 }
 // Live sales on the Today tiles (Dwell for QSR now; Petpooja outlets later when its API comes)
 let liveTimer = null;
-const hasLiveSales = (o) => o.code === 'QSR' || (o.pos_name || '') === 'Dwell';
+const hasLiveSales = (o, date) => usesDwell(o, date || todayIST());
 function liveHtml(o, date) {
-  const w = dwellCache.get(date);
+  const w = dwellPart(o, dwellCache.get(date));
   const today = date === todayIST();
   if (!w) return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-s">loading…</span>`;
   const t = new Date(w.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
@@ -1577,7 +1596,7 @@ function liveHtml(o, date) {
 }
 async function loadLiveSales(date, fresh = false) {
   if (!isAdmin()) return;
-  for (const o of S.outlets.filter(hasLiveSales)) {
+  for (const o of S.outlets.filter((x) => hasLiveSales(x, date))) {
     const w = await dwellFor(date, fresh);
     const el = document.getElementById('live-' + o.id);
     if (!el) continue;

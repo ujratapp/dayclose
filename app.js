@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.8';
+const APP_VERSION = '2.0.9';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -66,15 +66,20 @@ const usesDwell = (o, date) => {
   return (o.pos_name || '') === 'Dwell' || (from != null && (date || todayIST()) >= from);
 };
 const posName = (id, date) => (usesDwell(outletById(id), date) ? 'Dwell' : (outletById(id)?.pos_name || 'Petpooja'));
-const isWsCounter = (name) => String(name || '').trim().toLowerCase() === 'wrapstick';
+// Dwell's 1 No. outlet: "Wrapstick" (also "Wrapstick 1 No." / "1 No" spellings); QSR's counters are "Wrapstick-<counter>"
+const isWsCounter = (name) => {
+  const raw = String(name || '').trim().toLowerCase();
+  const k = raw.replace(/[^a-z0-9]/g, '');
+  return k === 'wrapstick' || k === 'wrapstick1' || k === 'wrapstick1no' || k === 'wrapstickno1' || /(^|[^a-z0-9])(1\s*no|no\.?\s*1)([^a-z0-9]|$)/.test(raw);
+};
 /// this outlet's share of a Dwell day (QSR = all counters except "Wrapstick"; Wrapstick = that one)
 function dwellPart(o, w) {
   if (!w || w.error) return w;
   const ws = String(o?.code || '').toUpperCase() === 'WRAPSTICK';
   const cs = Array.isArray(w.counters) ? w.counters : [];
-  if (!cs.length) return ws ? { ...w, total: 0, bills: 0, counters: [] } : w;
+  if (!cs.length) return ws ? { ...w, total: 0, bills: 0, counters: [], all: [] } : w;
   const mine = cs.filter((c) => isWsCounter(c.name) === ws);
-  return { ...w, total: Math.round(mine.reduce((a, c) => a + Number(c.total || 0), 0) * 100) / 100,
+  return { ...w, all: cs.map((c) => c.name), total: Math.round(mine.reduce((a, c) => a + Number(c.total || 0), 0) * 100) / 100,
     bills: mine.reduce((a, c) => a + Number(c.bills || 0), 0), counters: mine };
 }
 const catById = (id) => S.cats.find((c) => c.id === id);
@@ -606,6 +611,7 @@ VIEWS.match = async (r) => {
   const dwLine = !dw ? '' : dw.error
     ? `<div class="small" style="color:#b42318;margin-top:8px">Dwell: ${esc(dw.error)} <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Try again</button></div>`
     : `<div class="small" style="margin-top:8px">From Dwell: <b>${inr(dw.total)}</b> · ${dw.bills} bills${dw.counters?.length > 1 ? ' (' + dw.counters.map((c) => `${esc(c.name.replace(/^Wrapstick-/, ''))} ${inr(c.total)}`).join(', ') + ')' : ''}
+        ${!dw.counters?.length && dw.all ? `<br><span style="color:#b42318">Dwell sent no sales for this outlet. Counters Dwell sent: ${dw.all.length ? dw.all.map(esc).join(', ') : 'none'}</span>` : ''}
         ${d.petpooja_sales != null && Number(d.petpooja_sales) !== Number(dw.total) ? ` · <b style="color:#b42318">different from the matched figure</b>` : ''}
         <button class="btn ghost sm" data-act="dwellRefresh" data-date="${d.date}">Refresh</button></div>`;
   const diff = d.difference;
@@ -1592,7 +1598,8 @@ function liveHtml(o, date) {
   const today = date === todayIST();
   if (!w) return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-s">loading…</span>`;
   const t = new Date(w.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: CONFIG.TIMEZONE });
-  return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-v">${inr(w.total)}</span><span class="lv-s">${w.bills} bills${today ? ' · ' + esc(t) : ''}</span>`;
+  const none = !w.counters?.length && w.all ? `<span class="lv-s" style="color:#b42318">not in Dwell's list: ${w.all.length ? w.all.map(esc).join(', ') : 'no counters'}</span>` : '';
+  return `<span class="lv-k">${today ? '● Live sales' : 'Dwell sales'}</span><span class="lv-v">${inr(w.total)}</span><span class="lv-s">${w.bills} bills${today ? ' · ' + esc(t) : ''}</span>${none}`;
 }
 async function loadLiveSales(date, fresh = false) {
   if (!isAdmin()) return;

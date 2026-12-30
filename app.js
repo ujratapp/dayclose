@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.9';
+const APP_VERSION = '2.0.10';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -531,6 +531,7 @@ VIEWS.home = async (r) => {
   const [{ data, error }, att] = await Promise.all([sb.from('day_summary').select('*').eq('date', date), attLoad(date)]);
   if (error) throw error;
   const byOutlet = Object.fromEntries(data.map((d) => [d.outlet_id, d]));
+  S.homeDays = { date, data };
   S.att = att;
   const attLine = (o) => {
     if (!att.on || !['CAMP', 'KONDHWA'].includes(String(o.code || '').toUpperCase()) && !att.staff.some((p) => p.where === o.id)) return '';
@@ -580,6 +581,7 @@ VIEWS.home = async (r) => {
       <div id="health-card"></div>
       ${attBanner}
       <div class="tiles sqgrid">${tiles}</div>
+      <button class="btn" data-act="shareAll" style="display:block;margin:16px auto 8px;background:#25D366;color:#fff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;font-size:15px">📤 All outlets → WhatsApp</button>
     </div>
     ${adminNav('home')}
   </div>`;
@@ -1562,6 +1564,41 @@ SHEETS.staffMenu = () => `<div class="sheet-head"><div class="t">${esc(S.profile
   <div class="small muted center">DayClose v${APP_VERSION} · ${esc(S.profile.login_id)}</div>`;
 
 // ---- admin home / match
+// one WhatsApp message with the day's sales of every outlet
+function allOutletsText() {
+  const { date, data } = S.homeDays || { date: todayIST(), data: [] };
+  const by = Object.fromEntries((data || []).map((d) => [d.outlet_id, d]));
+  const num = (v) => Number(v || 0);
+  const lines = [`*Day Close · ${fmtDate(date)}*`, ''];
+  let tSale = 0, tCash = 0, tOnline = 0, tExp = 0;
+  for (const o of S.outlets.filter((x) => x.kind === 'outlet')) {
+    const d = by[o.id];
+    let sale = d && d.petpooja_sales != null ? num(d.petpooja_sales) : null, note = '';
+    if (sale == null && hasLiveSales(o, date)) {
+      const w = dwellPart(o, dwellCache.get(date));
+      if (w && !w.error && w.total != null) { sale = num(w.total); note = date === todayIST() ? ' (live)' : ''; }
+    }
+    if (sale == null && d && num(d.expected_sales)) { sale = num(d.expected_sales); note = ' (as entered)'; }
+    const cash = num(d?.cash_net), online = num(d?.online);
+    const exp = num(d?.cash_expenses) + num(d?.wallet_expenses) + num(d?.reserve_expenses);
+    tSale += sale || 0; tCash += cash; tOnline += online; tExp += exp;
+    lines.push(`*${o.name}*  (${posName(o.id, date)})`);
+    lines.push(`Sale - ${sale == null ? 'not yet' : inr(sale)}${note}`);
+    if (cash) lines.push(`Cash - ${inr(cash)}`);
+    if (online) lines.push(`Online - ${inr(online)}`);
+    if (exp) lines.push(`Expenses - ${inr(exp)}`);
+    const diff = num(d?.difference);
+    if (d && d.difference != null && diff) lines.push(diff > 0 ? `Short - ${inr(diff)}` : `Excess - ${inr(-diff)}`);
+    if (d && d.status === 'locked') lines.push('✅ Locked');
+    lines.push('');
+  }
+  lines.push(`*Total sale - ${inr(tSale)}*`);
+  if (tCash) lines.push(`Total cash - ${inr(tCash)}`);
+  if (tOnline) lines.push(`Total online - ${inr(tOnline)}`);
+  if (tExp) lines.push(`Total expenses - ${inr(tExp)}`);
+  return lines.join('\n');
+}
+ACT.shareAll = () => { window.open('https://wa.me/?text=' + encodeURIComponent(allOutletsText()), '_blank'); };
 ACT.homeDay = (el) => { const d = addDays(S.route.date || todayIST(), Number(el.dataset.n)); if (d <= todayIST()) go('home', { date: d }, true); };
 ACT.openOutlet = async (el) => {
   const { data, error } = await sb.rpc('open_day', { p_outlet: el.dataset.id, p_date: S.route.date || todayIST() });

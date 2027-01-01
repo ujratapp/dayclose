@@ -7,7 +7,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { CONFIG } from './config.js';
 import { parseList, matchList, aliasKey } from './stockparse.js';
 
-const APP_VERSION = '2.0.10';
+const APP_VERSION = '2.0.11';
 const sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'dayclose-auth' },
 });
@@ -100,12 +100,8 @@ window.addEventListener('popstate', () => {
 });
 
 // Animated "DayClose" title while the app starts (about 1.8 s), then fades into the app
-const splashDone = new Promise((res) => {
-  const el = document.querySelector('#app .splash');
-  if (!el) return res();
-  el.innerHTML = '<div class="splash-in"><img class="brand" src="wrapstick-logo.webp?v=2" alt="Wrapstick"><div class="title">DayClose</div><div class="line"></div><div class="tag">दिन का हिसाब · Daily cash close</div></div>';
-  setTimeout(() => { el.classList.add('out'); setTimeout(res, 250); }, 600);
-});
+// no opening animation (owner's choice, 1 Jan 2027): straight into the app
+const splashDone = Promise.resolve();
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
